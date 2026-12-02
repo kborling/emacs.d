@@ -74,6 +74,7 @@
          (buf (get-buffer-create "*SQL: ms*"))
          (old (make-pipe-process :name "old-sqlcmd" :buffer buf :noquery t)))
     (cl-letf (((symbol-function 'kdb-sql--vscode-connections) #'ignore)
+              ((symbol-function 'kdb-sql--pick-database) (lambda (&rest _) "d"))
               ((symbol-function 'sql-ms) #'ignore))
       (unwind-protect
           (progn (kdb-sql-connect "ms")
@@ -95,6 +96,7 @@
   (let ((kdb-sql-connections '(("ms" :product ms :server "s" :database "d")))
         (script (generate-new-buffer "script.sql")))
     (cl-letf (((symbol-function 'kdb-sql--vscode-connections) #'ignore)
+              ((symbol-function 'kdb-sql--pick-database) (lambda (&rest _) "d"))
               ((symbol-function 'sql-ms)
                ;; As sql-product-interactive does: the SQLi buffer popped and current.
                (lambda (name) (pop-to-buffer (get-buffer-create name)))))
@@ -108,6 +110,37 @@
             (should (get-buffer-window "*SQL: ms*")))
         (kill-buffer script)
         (when (get-buffer "*SQL: ms*") (kill-buffer "*SQL: ms*"))))))
+
+(ert-deftest sql-connect-asks-the-database-unless-the-script-names-it ()
+  ;; A saved database (postgres, master) is only the default: asked every
+  ;; time, unless the script has a "-- database:" line.
+  (require 'sql)
+  (let ((kdb-sql-connections '(("pg" :product postgres :server "h" :database "postgres" :user "u")))
+        asked)
+    (cl-letf (((symbol-function 'kdb-sql--vscode-connections) #'ignore)
+              ((symbol-function 'kdb-sql--az-token) (lambda () "tok"))
+              ((symbol-function 'kdb-sql--databases) (lambda (&rest _) '("postgres" "app")))
+              ((symbol-function 'completing-read)
+               (lambda (_p _c _pr _rm _i _h def) (push def asked) "app"))
+              ((symbol-function 'sql-postgres)
+               (lambda (name) (set-buffer (get-buffer-create name)) (sql-interactive-mode)
+                 (make-pipe-process :name name :buffer (current-buffer) :noquery t))))
+      (unwind-protect
+          (with-temp-buffer
+            ;; Connecting leaves the SQLi buffer current, as sql.el does.
+            (save-current-buffer (kdb-sql-connect "pg"))
+            (should (equal asked '("postgres")))
+            (should (equal (plist-get (buffer-local-value 'kdb-sql--conn (get-buffer "*SQL: pg*"))
+                                      :database)
+                           "app"))
+            (should (buffer-local-value 'header-line-format (get-buffer "*SQL: pg*")))
+            (insert "-- database: named\nSELECT 1;\n")
+            (save-current-buffer (kdb-sql-connect "pg"))
+            (should (equal asked '("postgres")))
+            (should (equal (plist-get (buffer-local-value 'kdb-sql--conn (get-buffer "*SQL: pg*"))
+                                      :database)
+                           "named")))
+        (when (get-buffer "*SQL: pg*") (kill-buffer "*SQL: pg*"))))))
 
 (ert-deftest sql-database-picked-from-the-server-and-switched ()
   (require 'sql)
@@ -546,6 +579,7 @@
   (let ((kdb-sql-connections '(("ms" :product ms :server "s" :database "d")))
         (note (generate-new-buffer "notes.md")))
     (cl-letf (((symbol-function 'kdb-sql--vscode-connections) #'ignore)
+              ((symbol-function 'kdb-sql--pick-database) (lambda (&rest _) "d"))
               ((symbol-function 'sql-ms) (lambda (name) (pop-to-buffer (get-buffer-create name)))))
       (unwind-protect
           (save-window-excursion

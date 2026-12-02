@@ -271,6 +271,12 @@ they were in them; side panels stay put."
          (side . bottom)
          (window-height . 0.3)
          (slot . 0))
+        ;; SQL sessions and results: one area at the bottom, the latest in it
+        ("\\`\\*SQL\\(: \\| results: \\| columns: \\| rows: \\)"
+         (display-buffer-reuse-window display-buffer-in-side-window)
+         (side . bottom)
+         (window-height . 0.35)
+         (slot . -1))
         ;; Help/docs on the right
         ("\\*\\(Help\\|Apropos\\|info\\|Man \\|eldoc\\).*"
          (display-buffer-in-side-window)

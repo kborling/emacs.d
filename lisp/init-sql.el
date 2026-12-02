@@ -124,7 +124,7 @@ A SQL login (ms with USER) isn't listed: it would ask for the password twice."
     (pcase product
       ('ms (kdb-sql--lines (or (bound-and-true-p sql-ms-program) "sqlcmd")
                            (concat "--server=" server)
-                           "--authentication-method=ActiveDirectoryAzCli" "--login-timeOut=5"
+                           "--authentication-method=ActiveDirectoryAzCli" "--login-timeOut=15"
                            (concat "--query=SET NOCOUNT ON; SELECT name FROM sys.databases"
                                    " WHERE state_desc = 'ONLINE' ORDER BY name")
                            "-h" "-1" "-W"))
@@ -134,19 +134,25 @@ A SQL login (ms with USER) isn't listed: it would ask for the password twice."
                          (concat "SELECT datname FROM pg_database"
                                  " WHERE datallowconn AND NOT datistemplate ORDER BY 1")))))))
 
-(defun kdb-sql--pick-database (product server user)
-  "Ask for a database on SERVER, from its list when it can be read."
+(defun kdb-sql--pick-database (product server user &optional default)
+  "Ask for a database on SERVER, from its list when it can be read.
+RET takes DEFAULT, else \"\": the server's default database."
   (let* ((failed nil)
          (dbs (condition-case err (kdb-sql--databases product server user)
-                (error (setq failed (error-message-string err)) nil))))
-    (if dbs
-        (completing-read (format "Database on %s: " server) dbs)
-      ;; In the prompt: a message would be gone as soon as it shows.
-      (read-string (format "Database on %s (%sRET for its default): " server
-                           (if failed
-                               (format "couldn't list them: %s; "
-                                       (truncate-string-to-width failed 80 nil nil "…"))
-                             ""))))))
+                (error (setq failed (error-message-string err)) nil)))
+         (picked
+          (if dbs
+              (completing-read (format-prompt "Database on %s" default server)
+                               dbs nil nil nil nil default)
+            ;; In the prompt: a message would be gone as soon as it shows.
+            (read-string (format "Database on %s (%sRET for %s): " server
+                                 (if failed
+                                     (format "couldn't list them: %s; "
+                                             (truncate-string-to-width failed 80 nil nil "…"))
+                                   "")
+                                 (or default "its default"))
+                         nil nil default))))
+    (if (string-empty-p picked) (or default "") picked)))
 
 (defun kdb-sql-connect (name)
   "Connect to the saved database NAME, or a new one typed in.
@@ -171,10 +177,15 @@ after an expired token, or to start over on another database."
          (buf-name (format "*SQL: %s*" name)))
     (unless (memq product '(ms postgres))
       (user-error "%s needs :product ms or postgres, not %S" name product))
-    ;; VS Code leaves it to a dropdown; without one the server's default
-    ;; database is used, and the script's tables aren't there.
-    (let ((database (let ((d (plist-get conn :database)))
-                      (if (seq-empty-p d) (kdb-sql--pick-database product server user) d))))
+    ;; The script's "-- database:" line, else picked every time, the saved
+    ;; one the default: VS Code asks too, and a saved database (postgres,
+    ;; master) is rarely the one the script's tables are in.
+    (let ((database (or (with-current-buffer from
+                          (unless (derived-mode-p 'sql-interactive-mode)
+                            (kdb-sql--named-database "")))
+                        (kdb-sql--pick-database product server user
+                                                (let ((d (plist-get conn :database)))
+                                                  (unless (seq-empty-p d) d))))))
       ;; sql.el only shows a live session of the same name, it doesn't reconnect.
       (when-let* ((proc (get-buffer-process buf-name)))
         (delete-process proc))
@@ -199,7 +210,11 @@ after an expired token, or to start over on another database."
           (sql-postgres buf-name)))
       (when-let* ((sqli (get-buffer buf-name)))
         (with-current-buffer sqli
-          (setq kdb-sql--conn (plist-put (copy-sequence conn) :database database)))))
+          (setq kdb-sql--conn (plist-put (copy-sequence conn) :database database))
+          ;; Which session and database, with several open in the one window.
+          (setq header-line-format
+                '(:eval (format " %s on %s" (or (plist-get kdb-sql--conn :database) "default")
+                                (plist-get kdb-sql--conn :server)))))))
     ;; The buffer it was started from runs on it, whatever its mode: sql.el
     ;; links only sql-mode ones.  Back there, the results showing beside it:
     ;; connecting moves point to the empty SQLi buffer, which looks like a
@@ -242,7 +257,7 @@ From a script, its session; from a SQLi buffer, that one."
           (conn (or (buffer-local-value 'kdb-sql--conn sqli)
                     (user-error "%s wasn't started by kdb-sql-connect" (buffer-name sqli)))))
      (list (kdb-sql--pick-database (plist-get conn :product) (plist-get conn :server)
-                                   (plist-get conn :user)))))
+                                   (plist-get conn :user) (plist-get conn :database)))))
   (let ((sqli (kdb-sql--session)))
     (with-current-buffer sqli
       (setq kdb-sql--conn (plist-put kdb-sql--conn :database database))
