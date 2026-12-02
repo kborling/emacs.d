@@ -30,7 +30,8 @@
               kdb-claude--steady-busy-frame kdb-claude--heartbeat-rate kdb-claude--display-in-own-tab
               kdb-claude--close-session-window kdb-claude--trim-session kdb-claude--watch-agent
               kdb-claude--focused-tick-p kdb-claude--display-in-pane kdb-claude-reap-agents
-              kdb-claude-check-stalls kdb-claude--keep-across-restart))
+              kdb-claude-check-stalls kdb-claude--keep-across-restart
+              kdb-claude--open-relative-link))
   (autoload fn "init-claude-workflow"))
 (dolist (spec '(("init-claude-workflow" kdb-claude kdb-claude-new
                  kdb-claude-send kdb-claude-answer kdb-claude-review
@@ -116,6 +117,8 @@ paragraph for its direction, which is costly in long sessions."
   (advice-add 'agent-shell--update-header-and-mode-line :before-while #'kdb-claude--focused-tick-p)
   ;; A reload keeps the session's id, provider, tab and what it opened.
   (advice-add 'agent-shell-restart :around #'kdb-claude--keep-across-restart)
+  ;; Links to relative or %-encoded paths open as files, not in the browser.
+  (advice-add 'agent-shell-markdown--open-link :before-until #'kdb-claude--open-relative-link)
   (advice-add 'rename-buffer :around #'kdb-claude--rename-keeps-tab)
   (advice-add 'agent-shell--permission-title :around #'kdb-claude--permission-title)
   ;; Every link: w copies its address, and its hint says so.

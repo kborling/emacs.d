@@ -789,7 +789,8 @@
   ;; Loaded first: loading them later would redefine the stubbed viewer.
   (dolist (feature '(agent-shell agent-shell-markdown browse-url init-vc vc log-view))
     (require feature))
-  (let* ((repo (file-name-as-directory (make-temp-file "commits" t)))
+  (let* ((processes (process-list))
+         (repo (file-name-as-directory (make-temp-file "commits" t)))
          (default-directory repo)
          opened)
     (unwind-protect
@@ -819,7 +820,14 @@
                          (lambda (h) (setq opened (list h default-directory)))))
                 (browse-url (get-text-property 5 'agent-shell-markdown-url)))
               (should (equal opened (list hash (expand-file-name repo)))))))
-      (delete-directory repo t))))
+      ;; Linking lists the repo's files with git in the background: Windows
+      ;; won't delete a folder a process is still in.
+      (dolist (p (seq-difference (process-list) processes))
+        (delete-process p))
+      (let ((end (+ (float-time) 3)))
+        (while (and (file-directory-p repo) (< (float-time) end))
+          (ignore-errors (delete-directory repo t))
+          (accept-process-output nil 0.1))))))
 
 (ert-deftest command-lines-read-and-kept ()
   (let ((kdb-claude--command-lines (make-hash-table))
@@ -944,6 +952,42 @@
         (ignore-errors (delete-directory dir t))
         (accept-process-output nil 0.1)))
     (delete-directory elsewhere t)))
+
+(ert-deftest tool-call-locations-come-as-a-vector ()
+  ;; agent-shell gives :locations as a JSON array: a vector, empty or not.
+  (should (equal (kdb-claude--tool-call-file '((:locations . [((path . "/a/b.md"))])))
+                 (expand-file-name "/a/b.md")))
+  (should-not (kdb-claude--tool-call-file '((:locations . []))))
+  (let ((buf (generate-new-buffer "s")))
+    (unwind-protect
+        (progn
+          (kdb-claude--note-seen-file buf '((:locations . [])))
+          (kdb-claude--note-seen-file buf '((:locations . [((path . "/a/c.sql"))])))
+          (should (equal (buffer-local-value 'kdb-claude--seen-files buf)
+                         (list (expand-file-name "/a/c.sql")))))
+      (kill-buffer buf))))
+
+(ert-deftest relative-encoded-links-open-as-files ()
+  ;; [Call prep](Clients/Some%20One/Call%20Prep.md) went to the browser.
+  (let* ((dir (file-name-as-directory (file-truename (make-temp-file "links" t))))
+         (file (expand-file-name "Clients/Some One/Call Prep.md" dir))
+         opened)
+    (make-directory (file-name-directory file) t)
+    (with-temp-file file (insert "# prep"))
+    (cl-letf (((symbol-function 'agent-shell-markdown--open-local-link)
+               (lambda (url) (setq opened url) t)))
+      (unwind-protect
+          (with-temp-buffer
+            (setq default-directory dir)
+            (should (kdb-claude--open-relative-link "Clients/Some%20One/Call%20Prep.md"))
+            (should (equal opened file))
+            (should (kdb-claude--open-relative-link "Clients/Some%20One/Call%20Prep.md#L3"))
+            (should (equal opened (concat file "#L3")))
+            ;; URLs are left to agent-shell; a missing file says so.
+            (should-not (kdb-claude--open-relative-link "https://example.com/a.md"))
+            (should-not (kdb-claude--open-relative-link "mailto:a@b.c"))
+            (should-error (kdb-claude--open-relative-link "Nowhere/x%20y.md") :type 'user-error))
+        (delete-directory dir t)))))
 
 (ert-deftest seen-files-newest-first ()
   (let ((buf (generate-new-buffer "s")))

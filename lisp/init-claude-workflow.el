@@ -1058,7 +1058,9 @@ Off: they're links in the chat instead, opening in that pane when clicked.")
   (let ((input (map-elt tool-call :raw-input)))
     (when-let* ((file (or (map-elt input 'file_path)
                           (map-elt input 'notebook_path)
-                          (map-elt (car (map-elt tool-call :locations)) 'path))))
+                          ;; A JSON array, so a vector, maybe empty: `car' and
+                          ;; `seq-first' both signal on one of those.
+                          (map-elt (car (append (map-elt tool-call :locations) nil)) 'path))))
       (expand-file-name file))))
 
 (defun kdb-claude--show-artifact (file &optional select near)
@@ -1378,6 +1380,26 @@ The view a vc log shows on RET, with N and P for the next and previous."
     (kdb-vc-commit-show-diff-in-buffer hash)))
 
 ;;;###autoload
+(defun kdb-claude--open-relative-link (url)
+  "Open URL when it is a file path with no scheme, maybe %-encoded; else nil.
+A markdown link such as [plan](notes/My%20Plan.md) went to `browse-url',
+which on Windows fails with \"ShellExecute failed\".  Decoded, it is
+found like a bare name in a reply: in the session's folder, then among
+the files it touched and its project.  Before `agent-shell-markdown--open-link'."
+  (when (and (not (string-match-p "\\`[a-zA-Z][a-zA-Z0-9+.-]+:" url)) ; https:, mailto:, file:
+             (string-match "\\`\\([^#]*[./\\][^#]*\\)\\(#.*\\)?\\'" url))
+    (let* ((path (match-string 1 url))
+           (line (or (match-string 2 url) ""))   ; before `require' resets the match
+           (name (progn (require 'url-util)
+                        (decode-coding-string (url-unhex-string path) 'utf-8)))
+           (file (if (derived-mode-p 'agent-shell-mode)
+                     (kdb-claude--resolve-file name)
+                   (let ((f (expand-file-name name))) (and (file-exists-p f) f)))))
+      (if file
+          (agent-shell-markdown--open-local-link (concat file line))
+        (user-error "No file %s here" name)))))
+
+;;;###autoload
 (defun kdb-claude-copy-link (&optional pos)
   "Copy the address of the link at POS (point): a URL, or a file's path."
   (interactive)
@@ -1689,24 +1711,20 @@ can't be found there, and showing it again opens a second tab."
 
 ;;;###autoload
 (defun kdb-claude--rename-keeps-tab (rename &rest args)
-  "Around `rename-buffer': a renamed session keeps working, and its tab.
-shell-maker finds a session's buffer by the name it was given, so that
-is updated too.  Else a new session taking the old name gets the
-renamed one's output, and the renamed one freezes."
+  "Around `rename-buffer': a renamed session keeps its tab.
+\(shell-maker itself now finds a renamed shell by its current name.)"
   (let ((old (buffer-name)))
     (prog1 (apply rename args)
       (when (and (derived-mode-p 'agent-shell-mode)
-                 (not (equal old (buffer-name))))
-        (setq-local shell-maker--buffer-name-override (buffer-name))
-        (when (bound-and-true-p tab-bar-mode)
-          (kdb-claude--rename-in-tab-states old (buffer-name)))))))
+                 (not (equal old (buffer-name)))
+                 (bound-and-true-p tab-bar-mode))
+        (kdb-claude--rename-in-tab-states old (buffer-name))))))
 
 (defvar-local kdb-claude--auto-name nil
   "(BASE . NAME): the name `kdb-claude--name-session' last gave this buffer.")
 (put 'kdb-claude--auto-name 'permanent-local t)
 
 (defvar agent-shell-viewport--suffix)
-(defvar shell-maker--buffer-name-override)
 
 (defun kdb-claude--name-session (buf)
   "Name session BUF, and its tab, after the title Claude gave it.
@@ -1918,8 +1936,9 @@ there would only run once that ends, and a server never does."
   (let* ((mine (seq-filter (lambda (b) (equal (buffer-local-value 'kdb-claude--shell-for b)
                                               (cons kind dir)))
                            (buffer-list)))
-         ;; One free now first; else up to 0.3 seconds, shared, for one to finish.
-         (deadline (+ (float-time) 0.3))
+         ;; One free now first; else up to a second, shared, for one to finish:
+         ;; even a quick command takes longer than 0.3 s to come back on Windows.
+         (deadline (+ (float-time) 1))
          (buf (or (seq-find #'kdb-claude--shell-free-p mine)
                   (seq-find (lambda (b) (and (buffer-live-p b) (kdb-claude--shell-free-p b deadline)))
                             mine)

@@ -185,23 +185,23 @@
      (should (= 1 (length (test-tab-names)))))))
 
 (ert-deftest renamed-session-keeps-working ()
-  ;; shell-maker finds a session's buffer by the name it was given.  A
-  ;; renamed session must not hand its output to a new one taking that name.
+  ;; shell-maker finds a session's buffer by its current name, so a renamed
+  ;; session doesn't hand its output to a new one taking the old name.
   (require 'agent-shell)
-  (let ((old (test-claude-buffer "/tmp/" "old")))
+  (let ((old (test-claude-buffer "/tmp/" "old"))
+        (config (make-shell-maker-config :name "Agent")))     ; agent-shell-mode
     (with-current-buffer old
       (rename-buffer "Claude Agent @ api" t)
-      (setq-local shell-maker--buffer-name-override (buffer-name))
       (setq-local agent-shell--state (list (cons :session (list (cons :title "Old work"))))))
     (kdb-claude--name-session old)
     (let ((new (get-buffer-create "Claude Agent @ api")))   ; a new session, the freed name
       (should-not (eq new old))
       (with-current-buffer old
-        (should (equal (shell-maker-buffer-name nil) (buffer-name old))))
+        (should (equal (shell-maker-buffer-name config) (buffer-name old))))
       ;; By hand too.
       (with-current-buffer old (rename-buffer "my name"))
       (with-current-buffer old
-        (should (equal (shell-maker-buffer-name nil) "my name")))
+        (should (equal (shell-maker-buffer-name config) "my name")))
       (kill-buffer new))
     (kill-buffer old)))
 

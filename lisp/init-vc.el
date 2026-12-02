@@ -17,7 +17,9 @@
         vc-git-log-edit-summary-target-len 50
         vc-git-log-edit-summary-max-len 70
         vc-suppress-confirm t
-        vc-command-messages 'log)   ; *Messages* only, not the echo area
+        ;; Off: diff-hl's background git calls were logged on every save, and
+        ;; diff-index's exit code 1 ("has changes") as "Failed in background".
+        vc-command-messages nil)
   ;; No custom `vc-git-log-switches': a --pretty format leaves log-view no
   ;; "commit HASH" lines, so n/p, diff, annotate and find-revision in a log
   ;; find nothing.  The branch log (L) is one line per commit already.
