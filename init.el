@@ -1178,6 +1178,16 @@ If point is at the end of the line, kill the whole line including the newline."
               ("?" . dired-summary)
               ("C-c C-e" . wdired-change-to-wdired-mode)))
 
+;; ShellExecute's "open" verb fails ("Unspecified error") for files whose
+;; default app is a Store app (Media Player for .mp4); explorer.exe hands
+;; any file to its default app.  Used by dired's & and agent-shell's links.
+(when (eq system-type 'windows-nt)
+  (define-advice shell-command-do-open (:override (files) explorer)
+    (dolist (file files)
+      (w32-shell-execute "open" "explorer.exe"
+                         (format "\"%s\"" (subst-char-in-string
+                                           ?/ ?\\ (expand-file-name file)))))))
+
 
 ;; Ibuffer ================================================= ;;
 
@@ -2280,6 +2290,49 @@ Set in personal.el, e.g. (setq kdb-evil-project-list \\='(\"/path/to/project\"))
 ;; agent-shell and friends, keys, and what runs in the background.  The
 ;; commands themselves load on first use (lisp/init-claude*.el).
 (require 'init-claude-packages)
+
+;; Compiled code.  Interpreted, each lambda is macroexpanded again every
+;; time it's made, and the mode line, tab bar and timers make them on
+;; every redisplay: most of the garbage, and of each 0.5 s collection.
+;; init.el isn't compiled, so its per-redisplay functions are, here:
+(let ((byte-compile-warnings nil))
+  (dolist (f '(kdb--mark-timer kdb-quiet-timer-message kdb-pane--windows kdb-pane-number
+               kdb-mode-line-file-state kdb-mode-line-misc kdb-tab-bar-status
+               kdb-tab--layout-panes kdb-tab--layout-image kdb-tab-name-layout))
+    (byte-compile f)))
+
+;; The modules, to .elc (then native code), in a background Emacs with
+;; this config loaded: at the first idle minute, and after saving one.
+;; Until then `load-prefer-newer' loads the newer source.
+(defun kdb-compile-config ()
+  "Byte-compile the lisp/ modules newer than their .elc, in the background."
+  (interactive)
+  (when-let* ((files (seq-filter (lambda (el) (file-newer-than-file-p el (concat el "c")))
+                                 (directory-files (locate-user-emacs-file "lisp") t
+                                                  "\\`init-.*\\.el\\'")))
+              ((not (process-live-p (get-process "kdb-compile-config")))))
+    (let ((default-directory user-emacs-directory)
+          (log (get-buffer-create " *kdb-compile-config*")))
+      (with-current-buffer log (erase-buffer))
+      (make-process
+       :name "kdb-compile-config" :buffer log :noquery t
+       :command (list (expand-file-name invocation-name invocation-directory)
+                      "--batch" "-l" "early-init.el" "-l" "init.el"
+                      "--eval" "(setq kill-emacs-hook nil)"
+                      "--eval" (format "(let ((byte-compile-warnings nil)) (kill-emacs (if (seq-every-p (function byte-compile-file) (quote %S)) 0 1)))"
+                                       files))
+       :sentinel (lambda (proc _)
+                   (when (and (memq (process-status proc) '(exit signal))
+                              (not (zerop (process-exit-status proc))))
+                     (message "Compiling the config failed: see buffer %s" (buffer-name log))))))))
+
+(run-with-idle-timer 60 nil #'kdb-compile-config)
+(add-hook 'after-save-hook
+          (lambda ()
+            (when (and buffer-file-name
+                       (file-in-directory-p buffer-file-name (locate-user-emacs-file "lisp"))
+                       (string-suffix-p ".el" buffer-file-name))
+              (kdb-compile-config))))
 
 
 ;; Local Variables:

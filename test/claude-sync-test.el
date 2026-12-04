@@ -322,12 +322,18 @@ under a path limit that makes LONG's transcripts too long to open."
 
 ;;; Telling sessions apart in history
 
+(defun kdb-test--row (id)
+  "Point on a tabulated-list row whose id is ID, in this buffer.
+Not a stub: `tabulated-list-get-id' is inlined in compiled code."
+  (let ((inhibit-read-only t)) (erase-buffer) (insert (propertize "row\n" 'tabulated-list-id id)))
+  (goto-char (point-min)))
+
 (ert-deftest history-kills-an-open-session-after-asking ()
-  (let* ((file "/archive/code-sessions/-p/abc-123.org")
-         (session (generate-new-buffer "session"))
+  (with-temp-buffer
+   (kdb-test--row "/archive/code-sessions/-p/abc-123.org")
+  (let* ((session (generate-new-buffer "session"))
          (answer nil))
-    (cl-letf (((symbol-function 'tabulated-list-get-id) (lambda () file))
-              ((symbol-function 'tabulated-list-print) #'ignore)
+    (cl-letf (((symbol-function 'tabulated-list-print) #'ignore)
               ((symbol-function 'kdb-claude--live-sessions)
                (lambda () (when (buffer-live-p session) `(("abc-123" . ,session)))))
               ((symbol-function 'y-or-n-p) (lambda (_) answer)))
@@ -336,7 +342,7 @@ under a path limit that makes LONG's transcripts too long to open."
       (setq answer t)
       (kdb-claude-history-kill)
       (should-not (buffer-live-p session))
-      (should-error (kdb-claude-history-kill) :type 'user-error))))  ; not open now
+      (should-error (kdb-claude-history-kill) :type 'user-error)))))  ; not open now
 
 (ert-deftest history-shows-which-tab-and-branch ()
   (let* ((archive (file-name-as-directory (make-temp-file "archive" t)))
@@ -421,7 +427,8 @@ under a path limit that makes LONG's transcripts too long to open."
          (huge (make-temp-file "session" nil ".org"
                                (concat "#+TITLE: t\n\n* You\n\nwrite it all\n\n* Claude\n\nAll of it: "
                                        (make-string 30000 ?y) "\n"))))
-    (cl-letf (((symbol-function 'tabulated-list-get-id) (lambda () f)))
+    (with-temp-buffer
+      (kdb-test--row f)
       (should (equal (kdb-claude--history-preview)
                      "Claude: Fixed it: the reset token wasn't cleared.  ·  14 messages  ·  fix/login  ·  /home/k/src/app")))
     ;; Ending on your prompt shows that.
@@ -509,14 +516,14 @@ under a path limit that makes LONG's transcripts too long to open."
          (code (expand-file-name "s.org" root))
          (chat (expand-file-name "c.org" root))
          (interprogram-cut-function nil) (interprogram-paste-function nil)
-         at opened live)
+         opened live)
     (with-temp-file code
       (insert "#+TITLE: Work\n#+SOURCE: /x/projects/-p/abc-123.jsonl\n#+CWD: " root "\n"))
     (with-temp-file chat (insert "#+TITLE: A chat\n#+DATE: 2026-01-01 10:00\n"))
-    (cl-letf (((symbol-function 'tabulated-list-get-id) (lambda () at))
-              ((symbol-function 'kdb-claude--live-sessions) (lambda () live))
+    (with-temp-buffer
+    (cl-letf (((symbol-function 'kdb-claude--live-sessions) (lambda () live))
               ((symbol-function 'kdb-claude--open-in-desktop) (lambda (id dir) (setq opened (list id dir)))))
-      (setq at code)
+      (kdb-test--row code)
       (kdb-claude-history-copy-id)
       (should (equal (current-kill 0) "abc-123"))
       (kdb-claude-history-open-in-desktop)
@@ -526,9 +533,10 @@ under a path limit that makes LONG's transcripts too long to open."
       (should-error (kdb-claude-history-open-in-desktop) :type 'user-error)
       (should-not opened)
       ;; An imported chat has no id.
-      (setq at chat live nil)
+      (kdb-test--row chat)
+      (setq live nil)
       (should-error (kdb-claude-history-copy-id) :type 'user-error)
-      (should-error (kdb-claude-history-open-in-desktop) :type 'user-error))
+      (should-error (kdb-claude-history-open-in-desktop) :type 'user-error)))
     ;; On Windows, through the shell, from the session's folder.
     (let ((system-type 'windows-nt) ran)
       (cl-letf (((symbol-function 'executable-find) (lambda (_) "C:/bin/claude.exe"))

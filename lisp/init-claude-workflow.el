@@ -849,7 +849,8 @@ when the busy text changes."
     model))
 
 (defvar kdb-claude-busy-beats-per-second
-  (if (string-prefix-p "RDP-" (or (getenv "SESSIONNAME") "")) 5 10)
+  ;; Any case: Remote Desktop names it RDP-Tcp#N, AVD rdp-sxs...#N.
+  (if (string-prefix-p "rdp-" (or (getenv "SESSIONNAME") "") t) 5 10)
   "Busy animation steps a second.  Halved over Remote Desktop (and AVD),
 where each redraw is slow.")
 

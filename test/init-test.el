@@ -957,3 +957,27 @@
       (should (equal vc-directory-exclusion-list once)))))
 
 ;;; init-test.el ends here
+
+(ert-deftest config-compiles-only-stale-modules-in-the-background ()
+  (let* ((dir (file-name-as-directory (make-temp-file "emacsd" t)))
+         (user-emacs-directory dir)
+         started)
+    (make-directory (expand-file-name "lisp" dir))
+    (dolist (f '("init-a.el" "init-b.el" "init-b.elc" "other.el"))
+      (write-region "" nil (expand-file-name (concat "lisp/" f) dir)))
+    ;; init-b's .elc is newer than its source; init-a has none.
+    (set-file-times (expand-file-name "lisp/init-b.el" dir) (time-subtract nil 60))
+    (cl-letf (((symbol-function 'make-process)
+               (lambda (&rest args) (setq started (plist-get args :command)) nil)))
+      (unwind-protect
+          (progn
+            (kdb-compile-config)
+            (should (member "init.el" started))
+            (should (string-match-p "init-a\.el" (car (last started))))
+            (should-not (string-match-p "init-b\.el\|other\.el" (car (last started))))
+            ;; Nothing stale: nothing started.
+            (write-region "" nil (expand-file-name "lisp/init-a.elc" dir))
+            (setq started nil)
+            (kdb-compile-config)
+            (should-not started))
+        (delete-directory dir t)))))
