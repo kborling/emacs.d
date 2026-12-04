@@ -961,8 +961,11 @@
 (ert-deftest config-compiles-only-stale-modules-in-the-background ()
   (let* ((dir (file-name-as-directory (make-temp-file "emacsd" t)))
          (user-emacs-directory dir)
+         (package-user-dir (expand-file-name "elpa" dir))
          started)
     (make-directory (expand-file-name "lisp" dir))
+    (make-directory package-user-dir)
+    (set-file-times package-user-dir (time-subtract nil 600))
     (dolist (f '("init-a.el" "init-b.el" "init-b.elc" "other.el"))
       (write-region "" nil (expand-file-name (concat "lisp/" f) dir)))
     ;; init-b's .elc is newer than its source; init-a has none.
@@ -979,5 +982,9 @@
             (write-region "" nil (expand-file-name "lisp/init-a.elc" dir))
             (setq started nil)
             (kdb-compile-config)
-            (should-not started))
+            (should-not started)
+            ;; A package updated since: all of them, for its new macros.
+            (set-file-times package-user-dir (time-add nil 60))
+            (kdb-compile-config)
+            (should (string-match-p "init-a\\.el.*init-b\\.el" (car (last started)))))
         (delete-directory dir t)))))

@@ -233,94 +233,6 @@
   (let ((model (list (cons :font-family 'unspecified))))
     (should (eq (kdb-claude--header-symbol-fonts model) model))))
 
-
-(ert-deftest busy-animations ()
-  (require 'agent-shell)
-  ;; The bar slides out and back; every frame differs from the next, so
-  ;; each tick redraws and the hopping icon never skips a step.
-  (should (seq-every-p (lambda (f) (= (string-width f) 8)) kdb-claude--busy-bar))
-  (should (member "░░░░░░░░" kdb-claude--busy-bar))
-  (should (cl-loop for (a b) on (append kdb-claude--busy-bar (list (car kdb-claude--busy-bar)))
-                   while b always (not (equal a b))))
-  ;; Through agent-shell's own frame picker, as the header uses it.
-  (let ((agent-shell-busy-indicator-frames #'kdb-claude--busy-frames)
-        (agent-shell-show-busy-indicator t)
-        (tick 8))
-    (cl-letf (((symbol-function 'agent-shell--state)
-               (lambda () `((:heartbeat . ((:status . busy) (:value . ,tick)))))))
-      (let ((kdb-claude-busy-indicator 'claude))
-        (should (equal (agent-shell--busy-indicator-frame) (concat " " (nth 8 kdb-claude--busy-bar)))))
-      (let ((kdb-claude-busy-indicator 'wave))
-        (should (equal (agent-shell--busy-indicator-frame) " ▇"))))))
-
-
-(ert-deftest logo-hops ()
-  (require 'agent-shell)
-  (let* ((icon (make-temp-file "claude-icon" nil ".png" "PNGDATA"))
-         (fetched nil))
-    (cl-letf (((symbol-function 'agent-shell--fetch-agent-icon)
-               (lambda (name) (setq fetched name) (and (equal name "claude-color.png") icon))))
-      ;; A frame embeds the icon itself, moved for its step of the hop.
-      (let ((file (kdb-claude--logo-icon "kdb-logo-4|claude-color.png")))
-        (should (equal fetched "claude-color.png"))
-        (should (eq (image-supported-file-p file) 'svg))
-        (let ((svg (with-temp-buffer (insert-file-contents file) (buffer-string))))
-          (should (string-match-p (regexp-quote (base64-encode-string "PNGDATA" t)) svg))
-          (should (with-temp-buffer (insert svg) (libxml-parse-xml-region (point-min) (point-max))))))
-      (let ((svg (lambda (k) (kdb-claude--logo-svg icon k))))
-        ;; Squashed on the ground, a fifth of its height up at the peak,
-        ;; leaning left on the first hop and right on the second.
-        (should (string-match-p "translate(50 100) rotate(0) scale(0.93[0-9]* 0.68" (funcall svg 0)))
-        (should (string-match-p "translate(50 79) rotate(-6) " (funcall svg 4)))
-        (should (string-match-p "translate(50 79) rotate(6) " (funcall svg 16)))
-        (should (string-match-p "translate(50 100) rotate(0) scale(0.82 0.82)" (funcall svg 11)))
-        ;; Most steps differ, so it visibly moves every tick.
-        (should (< 15 (length (seq-uniq (mapcar svg (number-sequence 0 23)))))))
-      ;; Other icons are agent-shell's business.
-      (should-not (kdb-claude--logo-icon "claude-color.png")))
-    (delete-file icon))
-  (let ((model '((:icon-name . "claude-color.png") (:busy-indicator-frame . " ░   "))))
-    (cl-letf (((symbol-function 'agent-shell--state)
-               (lambda () '((:heartbeat . ((:status . busy) (:value . 7)))))))
-      ;; Busy: a step every tick; tick 7 is step 7.
-      (let ((kdb-claude-busy-indicator 'claude))
-        (should (equal (map-elt (kdb-claude--logo-header model) :icon-name)
-                       "kdb-logo-7|claude-color.png")))
-      ;; Busy ticks reuse the last full header, which may hold a frame
-      ;; already: the hop carries on from it rather than freezing.
-      (let ((kdb-claude-busy-indicator 'claude)
-            (cached '((:icon-name . "kdb-logo-5|claude-color.png") (:busy-indicator-frame . " ░"))))
-        (should (equal (map-elt (kdb-claude--logo-header cached) :icon-name)
-                       "kdb-logo-7|claude-color.png")))
-      ;; Another animation style leaves the icon alone.
-      (let ((kdb-claude-busy-indicator 'wave))
-        (should (eq (kdb-claude--logo-header model) model))))
-    (cl-letf (((symbol-function 'agent-shell--state) (lambda () '((:heartbeat . ((:status . ended)))))))
-      (let ((kdb-claude-busy-indicator 'claude))
-        (should (eq (kdb-claude--logo-header model) model))
-        ;; Done: a left-over frame goes back to the still icon.
-        (should (equal (map-elt (kdb-claude--logo-header '((:icon-name . "kdb-logo-5|claude-color.png")))
-                                :icon-name)
-                       "claude-color.png"))))))
-
-(ert-deftest busy-frame-keeps-its-width-when-idle ()
-  (require 'agent-shell)
-  (let ((agent-shell-busy-indicator-frames #'kdb-claude--busy-frames)
-        (agent-shell-show-busy-indicator t))
-    (dolist (status '(busy ended))
-      (cl-letf (((symbol-function 'agent-shell--state)
-                 (lambda () `((:heartbeat . ((:status . ,status) (:value . ,(and (eq status 'busy) 5))))))))
-        (let ((kdb-claude-busy-indicator 'claude))
-          (should (= 9 (string-width (agent-shell--busy-indicator-frame)))))))
-    ;; Idle is blank.
-    (cl-letf (((symbol-function 'agent-shell--state) (lambda () '((:heartbeat . ((:status . ended)))))))
-      (should (string-blank-p (agent-shell--busy-indicator-frame)))))
-  ;; Someone else's animation is left alone.
-  (let ((agent-shell-busy-indicator-frames 'wide)
-        (agent-shell-show-busy-indicator t))
-    (cl-letf (((symbol-function 'agent-shell--state) (lambda () '((:heartbeat . ((:status . ended)))))))
-      (should-not (agent-shell--busy-indicator-frame)))))
-
 (ert-deftest emacs-sessions-are-noted-when-ready ()
   (let ((buf (generate-new-buffer "*claude test*")) sub noted)
     (cl-letf (((symbol-function 'agent-shell-subscribe-to) (lambda (&rest args) (setq sub args) 'token))
@@ -431,17 +343,6 @@
                                    (list test-dir (expand-file-name "out/" test-dir)))))
     (should (equal opened (expand-file-name "out/" test-dir)))))
 
-(ert-deftest busy-header-has-few-frames ()
-  ;; Bar and hop repeat together: 24 headers to draw, each frame made once.
-  (should (zerop (mod (length kdb-claude--logo-hop) (length kdb-claude--busy-bar))))
-  (let ((kdb-claude--logo-files (make-hash-table :test #'equal))
-        (made 0))
-    (cl-letf (((symbol-function 'kdb-claude--logo-file) (lambda (_) (cl-incf made) "/tmp/frame.svg")))
-      (dotimes (_ 3) (kdb-claude--logo-icon "kdb-logo-3|claude"))
-      (should (equal (kdb-claude--logo-icon "kdb-logo-3|claude") "/tmp/frame.svg"))
-      (should-not (kdb-claude--logo-icon "claude"))           ; not a hop frame
-      (should (= made 1)))))
-
 (ert-deftest tabs-redrawn-only-when-waiting-changes ()
   (require 'agent-shell-attention)
   (let ((agent-shell-attention--pending (make-hash-table :test #'eq))
@@ -464,10 +365,6 @@
       (kdb-claude--redraw-tabs)
       (should (= redraws 3)))
     (kill-buffer a) (kill-buffer b)))
-
-(ert-deftest heartbeat-rate-is-set ()
-  (let ((kdb-claude-busy-beats-per-second 5))
-    (should (= 5 (plist-get (kdb-claude--heartbeat-rate '(:on-heartbeat ignore)) :beats-per-second)))))
 
 (ert-deftest artifact-temp-working-files-ignored ()
   ;; The review skill writes many files under _temp/: not listed, shown or announced.
@@ -1393,21 +1290,6 @@
         (should-not (eq (cadr (gethash root kdb-claude--project-files)) index))))
     (kill-buffer session)
     (delete-directory root t) (delete-directory gone t)))
-
-(ert-deftest logo-without-its-icon-never-downloads-per-frame ()
-  ;; No icon and no network: agent-shell's own fetch tries once, and a
-  ;; frame's made-up name never reaches it.
-  (require 'agent-shell)
-  (let* ((cache (make-temp-file "cache" t))
-         (process-environment (cons (concat "XDG_CACHE_HOME=" cache) process-environment))
-         (kdb-claude--logo-files (make-hash-table :test #'equal))
-         urls)
-    (cl-letf (((symbol-function 'url-retrieve-synchronously) (lambda (url &rest _) (push url urls) nil)))
-      (dolist (step '(1 2 3 1))
-        (should (agent-shell--fetch-agent-icon (format "kdb-logo-%d|kdb-missing-icon.png" step)))))
-    (should (= (length urls) 1))
-    (should-not (seq-some (lambda (u) (string-match-p "kdb-logo" u)) urls))
-    (delete-directory cache t)))
 
 ;;; claude-artifacts-test.el ends here
 

@@ -724,13 +724,6 @@
        (should-not kdb-claude--restarting)
        (should-not kdb-claude--next-id)))))
 
-(ert-deftest busy-animation-waits-while-emacs-is-unfocused ()
-  (cl-letf (((symbol-function 'frame-focus-state) #'ignore))
-    (should-not (kdb-claude--focused-tick-p :cache-enabled t))   ; a tick: skipped
-    (should (kdb-claude--focused-tick-p)))                       ; a real update: drawn
-  (cl-letf (((symbol-function 'frame-focus-state) (lambda (&rest _) t)))
-    (should (kdb-claude--focused-tick-p :cache-enabled t))))
-
 (ert-deftest timer-messages-stay-out-of-an-open-minibuffer ()
   (cl-letf (((symbol-function 'minibuffer-depth) (lambda () 1)))
     (let ((kdb-in-timer 1))                 ; minibuffer open when the timer fired

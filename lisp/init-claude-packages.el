@@ -26,10 +26,9 @@
               kdb-claude--track-artifacts kdb-claude--track-emacs-session
               kdb-claude--header-symbol-fonts kdb-claude--tab-name-waiting
               kdb-claude--redraw-tabs kdb-claude--tab-save kdb-claude--tab-restore
-              kdb-claude--busy-frames kdb-claude--logo-icon kdb-claude--logo-header
-              kdb-claude--steady-busy-frame kdb-claude--heartbeat-rate kdb-claude--display-in-own-tab
+              kdb-claude--display-in-own-tab
               kdb-claude--close-session-window kdb-claude--trim-session kdb-claude--watch-agent
-              kdb-claude--focused-tick-p kdb-claude--display-in-pane kdb-claude-reap-agents
+              kdb-claude--display-in-pane kdb-claude-reap-agents
               kdb-claude-check-stalls kdb-claude--keep-across-restart
               kdb-claude--open-relative-link))
   (autoload fn "init-claude-workflow"))
@@ -38,7 +37,7 @@
                  kdb-claude-watch-pr kdb-claude-schedule kdb-claude-run-block
                  kdb-claude-reply-to-org kdb-claude-usage kdb-claude-open-artifact
                  kdb-claude-copy-session-id kdb-claude-remote-control kdb-claude-queue-edit kdb-claude-processes kdb-claude-link-jump
-                 kdb-claude-set-busy-indicator kdb-claude-start-model
+                 kdb-claude-start-model
                  kdb-claude-reveal-artifact kdb-reveal-in-file-manager kdb-claude-scratch kdb-claude-new-in-folder
                  kdb-claude-review-pr)
                 ("init-claude-print" kdb-claude-print kdb-claude-print-from
@@ -111,10 +110,6 @@ paragraph for its direction, which is costly in long sessions."
   (add-hook 'agent-shell-mode-hook #'kdb-claude--left-to-right)
   ;; An agent that dies between turns says so, instead of the session just stopping.
   (advice-add 'acp--start-client :after #'kdb-claude--watch-agent)
-  (setq agent-shell-busy-indicator-frames #'kdb-claude--busy-frames)
-  (advice-add 'agent-shell--busy-indicator-frame :filter-return #'kdb-claude--steady-busy-frame)
-  (advice-add 'agent-shell-heartbeat-make :filter-args #'kdb-claude--heartbeat-rate)
-  (advice-add 'agent-shell--update-header-and-mode-line :before-while #'kdb-claude--focused-tick-p)
   ;; A reload keeps the session's id, provider, tab and what it opened.
   (advice-add 'agent-shell-restart :around #'kdb-claude--keep-across-restart)
   ;; Links to relative or %-encoded paths open as files, not in the browser.
@@ -128,9 +123,6 @@ paragraph for its direction, which is costly in long sessions."
   ;; A commit hash in a reply opens its diff.
   (with-eval-after-load 'browse-url
     (add-to-list 'browse-url-handlers '("\\`commit:" . kdb-claude-show-commit)))
-  (advice-add 'agent-shell--fetch-agent-icon :before-until #'kdb-claude--logo-icon)
-  (dolist (fn '(agent-shell--make-header-model agent-shell--header-model-refresh-frame))
-    (advice-add fn :filter-return #'kdb-claude--logo-header))
   (when (eq system-type 'windows-nt)
     (advice-add 'agent-shell--make-header-model :filter-return #'kdb-claude--header-symbol-fonts))
   ;; Each session knows its id (KDB_CLAUDE_SESSION) for kdb-claude-message.

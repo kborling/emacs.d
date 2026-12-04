@@ -2302,14 +2302,18 @@ Set in personal.el, e.g. (setq kdb-evil-project-list \\='(\"/path/to/project\"))
     (byte-compile f)))
 
 ;; The modules, to .elc (then native code), in a background Emacs with
-;; this config loaded: at the first idle minute, and after saving one.
-;; Until then `load-prefer-newer' loads the newer source.
+;; this config loaded: at the first idle minute (after a pull, say), and
+;; after saving one.  Until then `load-prefer-newer' loads the newer source.
+;; All of them after a package update: they hold its macros as they were.
 (defun kdb-compile-config ()
-  "Byte-compile the lisp/ modules newer than their .elc, in the background."
+  "Byte-compile the lisp/ modules newer than their .elc, in the background.
+All of them when a package was installed or updated since."
   (interactive)
-  (when-let* ((files (seq-filter (lambda (el) (file-newer-than-file-p el (concat el "c")))
-                                 (directory-files (locate-user-emacs-file "lisp") t
-                                                  "\\`init-.*\\.el\\'")))
+  (when-let* ((all (directory-files (locate-user-emacs-file "lisp") t "\\`init-.*\\.el\\'"))
+              (files (if (seq-some (lambda (el) (file-newer-than-file-p package-user-dir (concat el "c")))
+                                   all)
+                         all
+                       (seq-filter (lambda (el) (file-newer-than-file-p el (concat el "c"))) all)))
               ((not (process-live-p (get-process "kdb-compile-config")))))
     (let ((default-directory user-emacs-directory)
           (log (get-buffer-create " *kdb-compile-config*")))
