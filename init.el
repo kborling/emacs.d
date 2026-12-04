@@ -593,7 +593,7 @@ be found until the first emacsclient frame opens."
     (when (eq system-type 'windows-nt)
       (kdb-apply-symbol-fonts))
     (let* ((settings (cond
-                      ((eq system-type 'windows-nt)    '(:size 110 :families ("Comic Code" "Rec Mono Semicasual" "Cascadia Code" "Consolas" "Courier New")))
+                      ((eq system-type 'windows-nt)    '(:size 110 :families ("Cascadia Code" "Rec Mono Semicasual" "Consolas" "Courier New")))
                       ((eq system-type 'darwin)        '(:size 140 :families ("Overpass Mono" "Monaco" "Menlo" "monospace")))
                       (t '(:size 110 :families ("Comic Code" "JetBrains Mono" "DejaVu Sans Mono" "Liberation Mono" "monospace")))))  ; Linux, BSD, etc.
            (default-font-size (plist-get settings :size))

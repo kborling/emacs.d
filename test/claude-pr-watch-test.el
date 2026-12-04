@@ -22,7 +22,7 @@
 
 (require 'init-claude-workflow)
 
-(defvar test-dir (make-temp-file "ghstub" t))
+(defvar pr-watch-stub-dir (make-temp-file "ghstub" t))
 (defvar test-busy nil)
 (defvar test-queue nil "Stand-in for agent-shell's :pending-prompts.")
 (defvar test-prompts nil "Prompts submitted, newest first.")
@@ -37,7 +37,7 @@
   (when test-queue (push (pop test-queue) test-prompts)))
 (defun kdb-claude--notify (_buf title body) (push (concat title ": " body) test-notes))
 
-(with-temp-file (expand-file-name "gh" test-dir)
+(with-temp-file (expand-file-name "gh" pr-watch-stub-dir)
   (insert "#!/bin/sh
 d=$(dirname \"$0\")
 echo \"$*\" >> \"$d/calls\"
@@ -51,7 +51,7 @@ case \"$*\" in
     cat \"$d/log-$3.txt\" ;;
 esac
 "))
-(set-file-modes (expand-file-name "gh" test-dir) #o755)
+(set-file-modes (expand-file-name "gh" pr-watch-stub-dir) #o755)
 
 (defvar test-sh
   (if (not (eq system-type 'windows-nt))
@@ -64,17 +64,17 @@ esac
 
 ;; exec-suffixes would find the real gh.exe before an extensionless stub.
 (when (and test-sh (eq system-type 'windows-nt))
-  (with-temp-file (expand-file-name "gh.cmd" test-dir)
+  (with-temp-file (expand-file-name "gh.cmd" pr-watch-stub-dir)
     (insert (format "@\"%s\" \"%%~dp0gh\" %%*\r\n"
                     (subst-char-in-string ?/ ?\\ test-sh)))))
-(setq exec-path (cons test-dir exec-path))
-(setenv "PATH" (concat test-dir path-separator (getenv "PATH")))
+(setq exec-path (cons pr-watch-stub-dir exec-path))
+(setenv "PATH" (concat pr-watch-stub-dir path-separator (getenv "PATH")))
 
 (defun test-file (name content)
-  (with-temp-file (expand-file-name name test-dir) (insert content)))
+  (with-temp-file (expand-file-name name pr-watch-stub-dir) (insert content)))
 
 (defun test-calls (prefix)
-  (let ((f (expand-file-name "calls" test-dir)))
+  (let ((f (expand-file-name "calls" pr-watch-stub-dir)))
     (if (file-exists-p f)
         (seq-count (lambda (l) (string-prefix-p prefix l))
                    (with-temp-buffer (insert-file-contents f) (split-string (buffer-string) "\n" t)))
@@ -97,14 +97,14 @@ esac
   (unless test-sh (ert-skip "no sh for the fake gh"))
   (dolist (w kdb-claude--watches) (kdb-claude--watch-stop w "reset"))
   (setq kdb-claude--pr-lookups nil)
-  (dolist (f (directory-files test-dir t "\\`\\(calls\\|.*\\.fail\\)\\'"))
+  (dolist (f (directory-files pr-watch-stub-dir t "\\`\\(calls\\|.*\\.fail\\)\\'"))
     (delete-file f))
   (setq test-busy nil test-queue nil test-prompts nil test-notes nil))
 
 (defun test-shell ()
   (with-current-buffer (generate-new-buffer "*claude test*")
     (agent-shell-mode)
-    (setq default-directory test-dir)
+    (setq default-directory pr-watch-stub-dir)
     (current-buffer)))
 
 (defun test-poll (w)
@@ -138,7 +138,7 @@ esac
         (buf (test-shell))
         (t0 (float-time)))
     (setq test-busy t)
-    (let ((w (kdb-claude--watch-start buf test-dir 7)))
+    (let ((w (kdb-claude--watch-start buf pr-watch-stub-dir 7)))
       (should (< (- (float-time) t0) 0.25))      ; gh takes >= 0.3s: nothing waited on it
       (should (timerp kdb-claude--pr-timer))
       (test-wait (lambda () test-queue))
@@ -175,7 +175,7 @@ esac
                                         (test-check "test" "pending" 201 2)))
   (test-file "log-201.txt" "lint\tstep\tlint broke\ntest\tstep\ttests broke")
   (let* ((buf (test-shell))
-         (w (kdb-claude--watch-start buf test-dir 20)))
+         (w (kdb-claude--watch-start buf pr-watch-stub-dir 20)))
     (test-wait (lambda () (not (kdb-claude--watch-polling w))))
     (test-settle)
     (should-not test-prompts)
@@ -196,11 +196,11 @@ esac
   (test-file "log-301.txt" "build\tstep\tthe real log")
   (test-file "log-301.fail" "")
   (let* ((buf (test-shell))
-         (w (kdb-claude--watch-start buf test-dir 30)))
+         (w (kdb-claude--watch-start buf pr-watch-stub-dir 30)))
     (test-wait (lambda () (= 1 (test-calls "run view 301"))))
     (test-settle)
     (should-not test-prompts)                    ; no "(no log available)" prompt
-    (delete-file (expand-file-name "log-301.fail" test-dir))
+    (delete-file (expand-file-name "log-301.fail" pr-watch-stub-dir))
     (test-poll w)
     (test-wait (lambda () test-prompts))
     (should (string-match-p "the real log" (car test-prompts)))
@@ -213,7 +213,7 @@ esac
   (test-file "checks.json" "[{\"name\":\"sonar\",\"bucket\":\"fail\",\"link\":\"\"},
                              {\"name\":\"jenkins\",\"bucket\":\"fail\"}]")
   (let ((buf (test-shell)))
-    (kdb-claude--watch-start buf test-dir 40)
+    (kdb-claude--watch-start buf pr-watch-stub-dir 40)
     (test-wait (lambda () (= 2 (length test-prompts))))
     (should (= 0 (test-calls "run view")))
     (should (seq-find (lambda (p) (string-prefix-p "CI check sonar failed" p)) test-prompts))
@@ -225,7 +225,7 @@ esac
   (test-file "state.json" "{\"state\":\"OPEN\"}")
   (test-file "checks.json" test-passing)
   (let ((buf (test-shell)))
-    (kdb-claude--watch-start buf test-dir 8)
+    (kdb-claude--watch-start buf pr-watch-stub-dir 8)
     (test-wait (lambda () (null kdb-claude--watches)))
     (should-not kdb-claude--pr-timer)
     (should-not test-prompts)
@@ -238,7 +238,7 @@ esac
   (test-file "checks.json" (test-checks (test-check "build" "pass" 1 1)
                                         (test-check "old" "cancel" 2 2)))
   (let ((buf (test-shell)))
-    (kdb-claude--watch-start buf test-dir 41)
+    (kdb-claude--watch-start buf pr-watch-stub-dir 41)
     (test-wait (lambda () (null kdb-claude--watches)))
     (should-not test-prompts)
     (kill-buffer buf)))
@@ -249,7 +249,7 @@ esac
   (let* ((buf (test-shell))
          (got nil)
          (kdb-claude-pr-merged-functions (list (lambda (n b) (setq got (list n b))))))
-    (kdb-claude--watch-start buf test-dir 9)
+    (kdb-claude--watch-start buf pr-watch-stub-dir 9)
     (test-wait (lambda () got))
     (should (equal got (list 9 buf)))
     (should-not kdb-claude--watches)
@@ -262,7 +262,7 @@ esac
   (let* ((buf (test-shell))
          (got nil)
          (kdb-claude-pr-merged-functions (list (lambda (&rest _) (setq got t))))
-         (w (kdb-claude--watch-start buf test-dir 14)))
+         (w (kdb-claude--watch-start buf pr-watch-stub-dir 14)))
     (kdb-claude--watch-stop w "stopped")
     (test-settle)
     (should-not got)
@@ -274,7 +274,7 @@ esac
   (test-reset)
   (test-file "state.json" "{\"state\":\"CLOSED\"}")
   (let ((buf (test-shell)))
-    (kdb-claude--watch-start buf test-dir 10)
+    (kdb-claude--watch-start buf pr-watch-stub-dir 10)
     (test-wait (lambda () (null kdb-claude--watches)))
     (should (member "PR #10: closed" test-notes))
     (kill-buffer buf)))
@@ -284,7 +284,7 @@ esac
   (test-file "state.json" "{\"state\":\"OPEN\"}")
   (test-file "checks.json" test-failing)
   (let ((buf (test-shell)))
-    (kdb-claude--watch-start buf test-dir 11)
+    (kdb-claude--watch-start buf pr-watch-stub-dir 11)
     (kill-buffer buf)
     (should-not kdb-claude--watches)
     (should-not kdb-claude--pr-timer)
@@ -298,7 +298,7 @@ esac
   (test-file "checks.json" (test-checks (test-check "build" "fail" 101 1)))
   (test-file "log-101.txt" "build\tstep\tboom")
   (let* ((buf (test-shell))
-         (w (kdb-claude--watch-start buf test-dir 13)))
+         (w (kdb-claude--watch-start buf pr-watch-stub-dir 13)))
     (test-wait (lambda () (= 1 (test-calls "run view"))))
     (kdb-claude--watch-stop w "stopped")
     (test-settle)
@@ -314,7 +314,7 @@ esac
   (let* ((buf (test-shell))
          (w (kdb-claude--watch-start buf "/nonexistent-dir/" 15)))
     (test-wait (lambda () (not (kdb-claude--watch-polling w))))
-    (setf (kdb-claude--watch-dir w) test-dir)  ; directory back: next poll works
+    (setf (kdb-claude--watch-dir w) pr-watch-stub-dir)  ; directory back: next poll works
     (test-poll w)
     (test-wait (lambda () test-prompts))
     (kill-buffer buf)))
