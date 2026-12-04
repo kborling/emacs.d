@@ -1410,3 +1410,47 @@
     (delete-directory cache t)))
 
 ;;; claude-artifacts-test.el ends here
+
+(ert-deftest paths-from-another-worktree-and-bare-folders-are-links ()
+  ;; A session outside any repository that worked in one cites paths from
+  ;; that repository's root, or from one of its other worktrees.
+  (require 'agent-shell-markdown)
+  (let* ((top (file-name-as-directory (make-temp-file "proj" t)))
+         (main (file-name-as-directory (expand-file-name "main" top)))
+         (wt (file-name-as-directory (expand-file-name "wt" top)))
+         (session (file-name-as-directory (expand-file-name "notes" top)))
+         (touched (expand-file-name "src/app.ts" main))
+         (plan (expand-file-name "_ClaudeArtifacts/me/demo/PLAN.md" wt)))
+    (make-directory (expand-file-name ".git/worktrees/wt" main) t)
+    (make-directory (file-name-directory touched) t)
+    (make-directory (file-name-directory plan) t)
+    (make-directory session t)
+    (with-temp-file touched (insert "x"))
+    (with-temp-file plan (insert "# plan"))
+    (with-temp-file (expand-file-name ".git" wt)
+      (insert "gitdir: " (expand-file-name ".git/worktrees/wt" main) "\n"))
+    (with-temp-file (expand-file-name ".git/worktrees/wt/gitdir" main)
+      (insert (expand-file-name ".git" wt) "\n"))
+    (should (equal (kdb-claude--worktrees-of main) (list main wt)))
+    (should (equal (kdb-claude--worktrees-of wt) (list main wt)))
+    (unwind-protect
+        (with-temp-buffer
+          (setq default-directory session
+                kdb-claude--seen-files (list touched))
+          (cl-letf (((symbol-function 'kdb-claude--session-project-files) #'ignore))
+            (insert "Wrote _ClaudeArtifacts/me/demo/PLAN.md in _ClaudeArtifacts/me/demo. "
+                    "See src/ and src/app.ts, not and/or.\n")
+            (kdb-claude--link-documents nil t)
+            (cl-flet ((link-at (text) (goto-char (point-min)) (search-forward text)
+                               (get-text-property (match-beginning 0) 'agent-shell-markdown-url)))
+              (should (equal (link-at "_ClaudeArtifacts/me/demo/PLAN.md") plan))
+              ;; A folder without its slash; the sentence's period not in the link.
+              (should (equal (link-at "_ClaudeArtifacts/me/demo.")
+                             (directory-file-name (file-name-directory plan))))
+              (goto-char (point-min)) (search-forward "demo.")
+              (should-not (get-text-property (1- (point)) 'agent-shell-markdown-url))
+              (should (link-at "src/ "))
+              (should (equal (link-at "src/app.ts") touched))
+              (should-not (link-at "and/or")))))
+      (clrhash kdb-claude--worktrees)
+      (delete-directory top t))))

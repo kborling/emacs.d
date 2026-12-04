@@ -739,10 +739,11 @@ fontsets, so symbols the main font lacks need fallbacks named here."
 ;;; Busy animation
 ;;; ============================================================
 
-(defvar kdb-claude-busy-indicator 'claude
-  "Busy animation in Claude sessions: `claude' (the header's Claude icon
-hopping beside a sliding bar), or any value
-`agent-shell-busy-indicator-frames' takes, e.g. `wave'.")
+(defvar kdb-claude-busy-indicator 'bar
+  "Busy animation in Claude sessions: `bar' (a sliding bar), `claude' (the
+bar, and the header's Claude icon hopping: it redraws the header image
+every beat), or any value `agent-shell-busy-indicator-frames' takes,
+e.g. `wave'.")
 
 (defconst kdb-claude--busy-bar
   (let ((bar (lambda (n) (string-pad (make-string n ?░) 8))))
@@ -872,7 +873,7 @@ app animate for no one.  The first tick after you come back redraws."
 (defun kdb-claude--busy-frames ()
   "Frames for `agent-shell-busy-indicator-frames', per `kdb-claude-busy-indicator'."
   (pcase kdb-claude-busy-indicator
-    ('claude kdb-claude--busy-bar)
+    ((or 'claude 'bar) kdb-claude--busy-bar)
     (other other)))
 
 ;;;###autoload
@@ -893,7 +894,7 @@ each time a turn starts or ends."
   "Switch the busy animation of Claude sessions to STYLE."
   (interactive
    (list (intern (completing-read "Busy animation: "
-                                  '("claude" "wide" "wave" "dots-block" "circle")
+                                  '("bar" "claude" "wide" "wave" "dots-block" "circle")
                                   nil t))))
   (setq kdb-claude-busy-indicator style))
 
@@ -1241,7 +1242,81 @@ touched last, else none.  TOUCHED and PROJECT (an index, see
                    ;; The closest one there: a.md before sub/a.md.
                    (car (sort (seq-filter (lambda (f) (string-prefix-p dir f fold)) found)
                               :key #'length)))
-               (car found)))))))
+               (car found))))
+          ;; A path from another repository's root, or another worktree's:
+          ;; _ClaudeArtifacts/... from a session that worked there.
+          ((string-match-p "[/\\]" name)
+           (seq-some (lambda (root)
+                       (let ((f (expand-file-name name root)))
+                         (and (file-exists-p f) f)))
+                     (kdb-claude--related-roots touched))))))
+
+(defvar kdb-claude--dir-roots (make-hash-table :test #'equal)
+  "Folder -> its git root, or nil: they don't move.")
+
+(defvar kdb-claude--worktrees (make-hash-table :test #'equal)
+  "Git root -> (TIME . the roots of its repository's worktrees).")
+
+(defun kdb-claude--worktrees-of (root)
+  "ROOT's repository's worktrees, the main one first; read from .git.
+No git process: drawing a reply must never wait.  Kept for 5 minutes."
+  (let ((known (gethash root kdb-claude--worktrees)))
+    (if (and known (< (float-time (time-subtract nil (car known))) 300))
+        (cdr known)
+      (let* ((dotgit (expand-file-name ".git" root))
+             ;; A worktree's .git is a file: "gitdir: MAIN/.git/worktrees/NAME".
+             (common (if (file-directory-p dotgit)
+                         (file-name-as-directory dotgit)
+                       (when-let* ((line (ignore-errors
+                                           (with-temp-buffer
+                                             (insert-file-contents dotgit nil 0 1000)
+                                             (buffer-string))))
+                                   ((string-match "\\`gitdir: *\\(.+?\\)[ \t\r\n]*\\'" line)))
+                         (file-name-directory
+                          (directory-file-name
+                           (file-name-directory
+                            (directory-file-name (expand-file-name (match-string 1 line) root))))))))
+             (roots (when common
+                      (cons (file-name-directory (directory-file-name common))
+                            (seq-keep
+                             (lambda (d)
+                               ;; Each one's gitdir file: WORKTREE/.git.
+                               (when-let* ((g (ignore-errors
+                                                (with-temp-buffer
+                                                  (insert-file-contents (expand-file-name "gitdir" d))
+                                                  (string-trim (buffer-string)))))
+                                           ((not (string-empty-p g))))
+                                 (file-name-directory (expand-file-name g))))
+                             (ignore-errors
+                               (directory-files (expand-file-name "worktrees" common) t "\\`[^.]")))))))
+        (puthash root (cons (current-time) roots) kdb-claude--worktrees)
+        roots))))
+
+(defvar-local kdb-claude--related-roots nil
+  "(TOUCHED . ROOTS): `kdb-claude--related-roots', and what it came from.")
+
+(defun kdb-claude--related-roots (touched)
+  "Roots a relative path may be from: the session's repository, then those
+of the files in TOUCHED, newest first, then the other sessions', each
+followed by its worktrees.  The others': a session that reached a
+repository only through shell commands touched none of its files."
+  (unless (eq (car kdb-claude--related-roots) touched)
+    (setq kdb-claude--related-roots
+          (cons touched
+                (delete-dups
+                 (mapcan (lambda (dir)
+                           (when-let* ((root (with-memoization (gethash dir kdb-claude--dir-roots)
+                                               (when-let* ((r (locate-dominating-file dir ".git")))
+                                                 (file-name-as-directory (expand-file-name r))))))
+                             (cons root (copy-sequence (kdb-claude--worktrees-of root)))))
+                         (delete-dups
+                          (cons default-directory
+                                (append (mapcar #'file-name-directory touched)
+                                        (and (fboundp 'agent-shell-buffers)
+                                             (seq-remove #'file-remote-p
+                                                         (mapcar (lambda (b) (buffer-local-value 'default-directory b))
+                                                                 (agent-shell-buffers))))))))))))
+  (cdr kdb-claude--related-roots))
 
 (defvar-local kdb-claude--resolved nil
   "(TOUCHED PROJECT . NAMES): names resolved this turn, and from what.
@@ -1274,8 +1349,9 @@ name ending the text is left for later: more of it may still come
     (save-excursion
       (goto-char (or from (point-min)))
       ;; A word ending in a file extension (a dot, then a letter and up to 9
-      ;; more), or a folder path ending in a slash.
-      (while (re-search-forward "\\.[[:alpha:]][[:alnum:]]\\{0,9\\}\\_>\\|[[:alnum:]_.~-]/\\(?:[[:space:]]\\|\\'\\)" to t)
+      ;; more), a folder path ending in a slash, or any path with a slash
+      ;; (a folder named without one), its final dot not included.
+      (while (re-search-forward "\\.[[:alpha:]][[:alnum:]]\\{0,9\\}\\_>\\|[[:alnum:]_.~-]/\\(?:[[:space:]]\\|\\'\\)\\|[[:alnum:]_.~-]/[[:alnum:]_.~/-]*[[:alnum:]_~/-]" to t)
         (let ((end (if (memq (char-before) '(?\s ?\t ?\n)) (1- (point)) (point))) start)
           (save-excursion
             (goto-char end)
