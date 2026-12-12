@@ -735,14 +735,14 @@ be found until the first emacsclient frame opens."
       (kdb-apply-symbol-fonts))
     (let* ((settings (cond
                       ((eq system-type 'windows-nt)    '(:size 110 :families ("Cascadia Code" "Rec Mono Semicasual" "Consolas" "Courier New")))
-                      ((eq system-type 'darwin)        '(:size 140 :families ("Comic Mono" "Monaco" "Menlo" "monospace")))
+                      ((eq system-type 'darwin)        '(:size 140 :families ("Comic Code" "Monaco" "Menlo" "monospace")))
                       (t '(:size 110 :families ("Comic Code" "JetBrains Mono" "DejaVu Sans Mono" "Liberation Mono" "monospace")))))  ; Linux, BSD, etc.
            (default-font-size (plist-get settings :size))
            (font-families (plist-get settings :families))
            (default-font-family (cl-find-if (lambda (font) (find-font (font-spec :family font))) font-families)))
 
       ;; Set the font if we found one available
-      ;; Medium where the font has it (Comic Mono has only regular and bold).
+      ;; Medium where the font has it, else regular.
       (when default-font-family
         (set-face-attribute 'default nil
                             :family default-font-family
