@@ -513,7 +513,27 @@ A chat or a shell isn't a file: changed all the time, and nothing to save."
 (display-time-mode t)
 (run-with-idle-timer 1 nil (lambda () (ignore-errors (display-battery-mode t))))
 
-;; Smooth scrolling (GUI only)
+;; NEO Emacs (neomacs): this Lisp on a Rust core that draws on the GPU, and
+;; animates scrolling, the cursor and windows there.  Its primitive tells it
+;; from GNU Emacs, in batch and a daemon too.
+(defconst kdb-neomacs-p (fboundp 'neomacs--effect-set)
+  "Non-nil in NEO Emacs.")
+
+(defun kdb-neomacs-effects (&rest _)
+  "NEO Emacs's animations: scrolling, resized and moved panes, the cursor.
+Set again for each frame: the renderer drops what comes before it exists."
+  (when (require 'neomacs-effects nil t)
+    (setopt neomacs-scroll-transition-enabled t
+            neomacs-scroll-transition-effect 'slide
+            neomacs-window-resize-enabled t
+            neomacs-window-movement-enabled t
+            neomacs-cursor-size-transition-enabled t)))
+
+(when kdb-neomacs-p
+  (add-hook 'window-setup-hook #'kdb-neomacs-effects)
+  (add-hook 'server-after-make-frame-hook #'kdb-neomacs-effects))
+
+;; Smooth scrolling (GUI only); NEO Emacs does its own, on the GPU.
 (when (or (display-graphic-p) (daemonp))
   (setq pixel-scroll-precision-use-momentum t
         pixel-scroll-precision-momentum-tick 0.016  ; ~60fps
@@ -523,7 +543,8 @@ A chat or a shell isn't a file: changed all the time, and nothing to save."
         mouse-wheel-scroll-amount '(1 ((shift) . 5))
         mouse-wheel-progressive-speed nil
         scroll-preserve-screen-position t)
-  (add-hook 'after-init-hook #'pixel-scroll-precision-mode))
+  (unless kdb-neomacs-p
+    (add-hook 'after-init-hook #'pixel-scroll-precision-mode)))
 
 ;; Repeat mode — after C-x o, press o to keep switching windows, etc.
 (add-hook 'after-init-hook #'repeat-mode)
