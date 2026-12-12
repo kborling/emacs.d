@@ -1666,8 +1666,13 @@ and refresh it in the background."
               ("C-c f q" . kdb-flymake-quickfix)
               ("M-n" . flymake-goto-next-error)
               ("M-p" . flymake-goto-prev-error))
-  :hook (prog-mode . flymake-mode)
+  :hook (prog-mode . kdb-flymake-maybe)
   :init
+  (defun kdb-flymake-maybe ()
+    "Flymake in code buffers, but not *scratch*: Emacs won't byte-compile
+its untrusted text, so there it only says it's disabling the checker."
+    (unless (derived-mode-p 'lisp-interaction-mode)
+      (flymake-mode 1)))
   (add-hook 'flymake-mode-hook
             (lambda ()
               (setq eldoc-documentation-functions

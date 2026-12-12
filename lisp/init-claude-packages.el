@@ -62,6 +62,31 @@ paragraph for its direction, which is costly in long sessions."
   (expand-file-name "claude-agent-logs" temporary-file-directory)
   "Where the Claude agent adapter writes its log.")
 
+;; agent-shell keeps the machine awake while an agent works, through Emacs
+;; 31's system-sleep.  That has no back end in NEO Emacs (its window system
+;; is neither ns nor w32, and it has no D-Bus): loading it only warns
+;; "`system-sleep' could not be initialized" and nothing stays awake.  On
+;; macOS, caffeinate does the same job: -i holds off idle sleep (the display
+;; may still blank), -w ends it if Emacs dies mid-turn.
+(defvar agent-shell-inhibit-system-sleep)
+
+(defun kdb-claude--caffeinate (state)
+  "Instead of `agent-shell--inhibit-sleep': keep the Mac awake for STATE's turn."
+  (unless (process-live-p (map-elt state :sleep-token))
+    (when agent-shell-inhibit-system-sleep
+      (map-put! state :sleep-token
+                (ignore-errors
+                  (let ((process-connection-type nil))
+                    (start-process "agent-shell caffeinate" nil "/usr/bin/caffeinate"
+                                   "-i" "-w" (number-to-string (emacs-pid)))))))))
+
+(defun kdb-claude--decaffeinate (state)
+  "Instead of `agent-shell--uninhibit-sleep': let the Mac sleep again."
+  (when-let* ((proc (map-elt state :sleep-token)))
+    (when (processp proc)
+      (delete-process proc))
+    (map-put! state :sleep-token nil)))
+
 (use-package agent-shell
   :ensure t
   :commands agent-shell-anthropic-start-claude-code
@@ -69,7 +94,12 @@ paragraph for its direction, which is costly in long sessions."
   ;; NEO Emacs measures text slowly; the graphical header measures its text
   ;; on every refresh, many times a second while a reply streams.
   (when kdb-neomacs-p
-    (setq agent-shell-header-style 'text))
+    (setq agent-shell-header-style 'text)
+    (if (eq system-type 'darwin)
+        (progn (advice-add 'agent-shell--inhibit-sleep :override #'kdb-claude--caffeinate)
+               (advice-add 'agent-shell--uninhibit-sleep :override #'kdb-claude--decaffeinate))
+      ;; Elsewhere there's nothing to stand in for it.
+      (setq agent-shell-inhibit-system-sleep nil)))
   (setq agent-shell-anthropic-authentication
         (agent-shell-anthropic-make-authentication :login t)
         ;; M-x agent-shell asks which agent; C-c l starts Claude directly.
