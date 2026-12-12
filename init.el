@@ -159,10 +159,21 @@ itself shows messages as usual.  For `set-message-functions'."
 ;; since use-package installs while compiling, and GNU Emacs compiled them.
 (when kdb-neomacs-p
   (require 'package-vc)        ; package too; custom.el's lists apply as they load
+  ;; Before anything installed loads evil, as compiling evil-collection does.
+  (setq evil-want-keybinding nil)
   (dolist (pkg package-selected-packages)
     (unless (or (package-installed-p pkg) (assq pkg package-vc-selected-packages))
-      (with-demoted-errors "Installing %S" (package-install pkg))))
-  (with-demoted-errors "Installing from git: %S" (package-vc-install-selected-packages)))
+      (condition-case err (package-install pkg)
+        (error (message "Installing %s: %s" pkg (error-message-string err))))))
+  ;; One by one: a clone that fails doesn't stop the rest.
+  (pcase-dolist (`(,pkg . ,spec) package-vc-selected-packages)
+    (unless (package-installed-p pkg)
+      (condition-case err (package-vc-install (cons pkg spec))
+        (error (message "Installing %s from git: %s" pkg (error-message-string err)))))))
+
+;; Packages without a lexical-binding line (vc-msg's vc-msg-sdk.el): theirs
+;; to fix, and harmless; this config's own files all have one.
+(add-to-list 'warning-suppress-types '(files missing-lexbind-cookie))
 
 ;;; Package Management ========================================= ;;
 
