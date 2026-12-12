@@ -66,6 +66,10 @@ paragraph for its direction, which is costly in long sessions."
   :ensure t
   :commands agent-shell-anthropic-start-claude-code
   :config
+  ;; NEO Emacs measures text slowly; the graphical header measures its text
+  ;; on every refresh, many times a second while a reply streams.
+  (when kdb-neomacs-p
+    (setq agent-shell-header-style 'text))
   (setq agent-shell-anthropic-authentication
         (agent-shell-anthropic-make-authentication :login t)
         ;; M-x agent-shell asks which agent; C-c l starts Claude directly.

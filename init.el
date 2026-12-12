@@ -424,6 +424,54 @@ A chat or a shell isn't a file: changed all the time, and nothing to save."
 (setq-default cursor-type '(bar . 3))  ; Bar cursor with width of 3 pixels
 (setq cursor-in-non-selected-windows 'hollow)  ; Hollow cursor in inactive windows
 
+;; Wheel scrolling leaves the cursor at its place in the text, as other
+;; editors do.  Emacs keeps point in view, so once that place scrolls out,
+;; point is carried along: then no cursor shows, and the next key (not a
+;; click, which puts it where clicked) brings it back.
+(defvar-local kdb-scroll--home nil
+  "Where point was when wheel scrolling began, as a marker.")
+(defvar-local kdb-scroll--home-hidden nil
+  "Non-nil while point's place is scrolled out of view: its `cursor-type' then.")
+
+(defconst kdb-scroll--commands
+  '(mwheel-scroll pixel-scroll-precision pixel-scroll-start-momentum scroll-bar-toolkit-scroll))
+
+(defun kdb-scroll--show-cursor (show)
+  "Show the cursor again if SHOW, else hide it, keeping what it was."
+  (cond ((and (not show) (not kdb-scroll--home-hidden))
+         (setq kdb-scroll--home-hidden (list cursor-type (local-variable-p 'cursor-type)))
+         (setq-local cursor-type nil))
+        ((and show kdb-scroll--home-hidden)
+         (pcase-let ((`(,type ,local) kdb-scroll--home-hidden))
+           (if local (setq cursor-type type) (kill-local-variable 'cursor-type)))
+         (setq kdb-scroll--home-hidden nil))))
+
+(defun kdb-scroll--pre-command ()
+  "Note point as wheel scrolling begins; at the next command, return to it."
+  (cond ((memq this-command kdb-scroll--commands)
+         (unless kdb-scroll--home
+           ;; Moves with text inserted there: a chat's end stays its end.
+           (setq kdb-scroll--home (copy-marker (point) t))))
+        ((and kdb-scroll--home
+              (not (memq this-command '(ignore handle-switch-frame handle-select-window))))
+         (let ((home kdb-scroll--home))
+           (setq kdb-scroll--home nil)
+           (kdb-scroll--show-cursor t)
+           (unless (mouse-event-p last-command-event)
+             (goto-char home))
+           (set-marker home nil)))))
+
+(defun kdb-scroll--post-command ()
+  "After a wheel scroll: the cursor at its place while that is in view."
+  (when (and kdb-scroll--home (memq this-command kdb-scroll--commands))
+    (if (pos-visible-in-window-p kdb-scroll--home)
+        (progn (goto-char kdb-scroll--home)
+               (kdb-scroll--show-cursor t))
+      (kdb-scroll--show-cursor nil))))
+
+(add-hook 'pre-command-hook #'kdb-scroll--pre-command)
+(add-hook 'post-command-hook #'kdb-scroll--post-command)
+
 ;; Contextual menu with right mouse button
 (when (or (display-graphic-p) (daemonp))
   (context-menu-mode))
@@ -523,33 +571,48 @@ A chat or a shell isn't a file: changed all the time, and nothing to save."
 (display-time-mode t)
 (run-with-idle-timer 1 nil (lambda () (ignore-errors (display-battery-mode t))))
 
-;; NEO Emacs (`kdb-neomacs-p', early-init) animates scrolling, the cursor
-;; and windows on the GPU.
+;; NEO Emacs (`kdb-neomacs-p', early-init) animates windows on the GPU.  Not
+;; scrolling, nor the cursor: a chat's output moves both with every chunk,
+;; and the animation trailing behind reads as stutter.
 (defun kdb-neomacs-effects (&rest _)
-  "NEO Emacs's animations: scrolling, resized and moved panes, the cursor.
+  "NEO Emacs's animations: resized and moved panes only.
 Set again for each frame: the renderer drops what comes before it exists."
   (when (require 'neomacs-effects nil t)
-    (setopt neomacs-scroll-transition-enabled t
-            neomacs-scroll-transition-effect 'slide
-            neomacs-window-resize-enabled t
+    (setopt neomacs-window-resize-enabled t
             neomacs-window-movement-enabled t
-            neomacs-cursor-size-transition-enabled t)))
+            neomacs-cursor-motion-enabled nil)))
+
+(defvar kdb-neomacs-scroll-speed 0.5
+  "How far NEO Emacs scrolls per wheel or touchpad movement: 1.0 as it comes.")
+
+(defun kdb-neomacs--scale-scroll (args)
+  "ARGS of `pixel-scroll-precision', its event's pixels scaled.
+By `kdb-neomacs-scroll-speed': the deltas NEO Emacs gives scroll too far."
+  (pcase-let ((`(,event . ,rest) args))
+    (if-let* ((delta (nth 4 event))
+              ((consp delta)))
+        (let ((scaled (copy-sequence event)))
+          (setf (nth 4 scaled) (cons (car delta) (* kdb-neomacs-scroll-speed (cdr delta))))
+          (cons scaled rest))
+      args)))
 
 (when kdb-neomacs-p
   (add-hook 'window-setup-hook #'kdb-neomacs-effects)
-  (add-hook 'server-after-make-frame-hook #'kdb-neomacs-effects))
+  (add-hook 'server-after-make-frame-hook #'kdb-neomacs-effects)
+  (advice-add 'pixel-scroll-precision :filter-args #'kdb-neomacs--scale-scroll))
 
-;; Smooth scrolling (GUI only); NEO Emacs does its own, on the GPU.
+;; Smooth scrolling (GUI only).  NEO Emacs turns pixel scrolling on itself;
+;; momentum and interpolation there made scrolling jump.
 (when (or (display-graphic-p) (daemonp))
-  (setq pixel-scroll-precision-use-momentum t
-        pixel-scroll-precision-momentum-tick 0.016  ; ~60fps
-        pixel-scroll-precision-momentum-seconds 0.75
-        pixel-scroll-precision-large-scroll-height 40.0
-        pixel-scroll-precision-interpolation-factor 30.0
-        mouse-wheel-scroll-amount '(1 ((shift) . 5))
+  (setq mouse-wheel-scroll-amount '(1 ((shift) . 5))
         mouse-wheel-progressive-speed nil
         scroll-preserve-screen-position t)
   (unless kdb-neomacs-p
+    (setq pixel-scroll-precision-use-momentum t
+          pixel-scroll-precision-momentum-tick 0.016  ; ~60fps
+          pixel-scroll-precision-momentum-seconds 0.75
+          pixel-scroll-precision-large-scroll-height 40.0
+          pixel-scroll-precision-interpolation-factor 30.0)
     (add-hook 'after-init-hook #'pixel-scroll-precision-mode)))
 
 ;; Repeat mode — after C-x o, press o to keep switching windows, etc.
@@ -1594,9 +1657,11 @@ and refresh it in the background."
                                   (and (eq system-type 'windows-nt) ".exe"))
                           invocation-directory))
 ;; Their emacsclient reaches this Emacs: NEO Emacs serves under its own name.
+;; Windows' server is a file over TCP; elsewhere a socket, which a server
+;; file setting would override.
 (when kdb-neomacs-p
-  (setenv "EMACS_SOCKET_NAME" server-name)
-  (setenv "EMACS_SERVER_FILE" server-name))
+  (setenv (if (eq system-type 'windows-nt) "EMACS_SERVER_FILE" "EMACS_SOCKET_NAME")
+          server-name))
 
 ;; SSH/Git passphrase prompts via emacs-askpass (subprocesses have no TTY).
 (let ((askpass (seq-find #'file-exists-p
@@ -2171,6 +2236,10 @@ For `tab-bar-tab-name-format-functions'; graphical frames only."
   (setq tab-bar-close-button-show nil
         tab-bar-new-button-show nil
         tab-bar-tab-hints t)           ; Show tab numbers in tab names
+  ;; NEO Emacs measures text slowly, and stretching tabs measures each one
+  ;; on every redraw (a chat's output redraws many times a second).
+  (when kdb-neomacs-p
+    (setq tab-bar-auto-width nil))
   ;; Tabs, then on the right, once: Claude's count, the time, battery.
   ;; Unless EXWM already put its workspace and clock there.
   (unless (memq 'kdb-exwm-tab-bar-workspace-name tab-bar-format)

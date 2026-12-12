@@ -956,6 +956,33 @@
       (eval form t)
       (should (equal vc-directory-exclusion-list once)))))
 
+;; Wheel scrolling leaves the cursor at its place; a key goes back, a click doesn't.
+(ert-deftest wheel-scroll-keeps-the-cursor-place ()
+  (with-temp-buffer
+    (insert (make-string 100 ?x))
+    (set-window-buffer (selected-window) (current-buffer))
+    (goto-char 10)
+    (cl-letf (((symbol-function 'pos-visible-in-window-p) (lambda (&rest _) nil)))
+      (let ((this-command 'pixel-scroll-precision))
+        (kdb-scroll--pre-command)
+        (goto-char 80)                                      ; carried along
+        (kdb-scroll--post-command))
+      (should-not cursor-type)                              ; its place is out of view
+      (let ((this-command 'forward-char) (last-command-event ?f))
+        (kdb-scroll--pre-command))
+      (should (= (point) 10))
+      (should (equal cursor-type (default-value 'cursor-type)))
+      (should-not kdb-scroll--home)
+      (let ((this-command 'mwheel-scroll))
+        (kdb-scroll--pre-command)
+        (goto-char 80)
+        (kdb-scroll--post-command))
+      (let ((this-command 'mouse-set-point)
+            (last-command-event '(mouse-1 (nil 50))))
+        (kdb-scroll--pre-command))
+      (should (= (point) 80))
+      (should (equal cursor-type (default-value 'cursor-type))))))
+
 ;;; init-test.el ends here
 
 (ert-deftest config-compiles-only-stale-modules-in-the-background ()
