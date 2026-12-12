@@ -1698,9 +1698,10 @@ and refresh it in the background."
 
 
 ;; Tools installed in the user profile (opencode's installer, npm's global
-;; prefix: claude-agent-acp, ccusage) aren't always on PATH.  Both lists:
-;; exec-path for programs Emacs starts, PATH for shell commands.
-(dolist (dir '(".opencode/bin" ".npm-global/bin"))
+;; prefix: claude-agent-acp, ccusage; Antigravity's agy) aren't always on
+;; PATH.  Both lists: exec-path for programs Emacs starts, PATH for shell
+;; commands.
+(dolist (dir '(".opencode/bin" ".npm-global/bin" ".gemini/bin"))
   (kdb-add-to-path (expand-file-name dir (or (getenv "USERPROFILE") "~"))))
 
 (add-to-list 'load-path (expand-file-name "lisp" user-emacs-directory))

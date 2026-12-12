@@ -37,7 +37,7 @@
                  kdb-claude-watch-pr kdb-claude-schedule kdb-claude-run-block
                  kdb-claude-reply-to-org kdb-claude-usage kdb-claude-open-artifact
                  kdb-claude-copy-session-id kdb-claude-remote-control kdb-claude-queue-edit kdb-claude-processes kdb-claude-link-jump
-                 kdb-claude-start-model
+                 kdb-claude-start-model kdb-claude-antigravity
                  kdb-claude-reveal-artifact kdb-reveal-in-file-manager kdb-claude-scratch kdb-claude-new-in-folder
                  kdb-claude-review-pr)
                 ("init-claude-print" kdb-claude-print kdb-claude-print-from
@@ -136,6 +136,15 @@ paragraph for its direction, which is costly in long sessions."
 (use-package agent-review
   :vc (:url "https://github.com/nineluj/agent-review" :rev :newest)
   :commands agent-review)
+
+;; Antigravity (C-c l G): Gemini 4 Neon, Google's deepest reasoner and
+;; cheaper per token than Opus 5.5 ($3/$15 vs $4/$20 per million, Dec 2026),
+;; at high thinking.  Model first: the thinking levels on offer depend on it.
+;; C-c C-v / C-c C-m change either per session.
+(with-eval-after-load 'agent-shell-antigravity
+  (setq agent-shell-antigravity-default-config-options
+        '(("model" . "gemini-4-neon")
+          ("thought_level" . "high"))))
 
 (use-package agent-shell-attention
   :vc (:url "https://github.com/ultronozm/agent-shell-attention.el" :rev :newest)

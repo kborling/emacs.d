@@ -3087,6 +3087,35 @@ session to stop."
            (setq kdb-claude--pr-lookups (delq buf kdb-claude--pr-lookups)))))))))
 
 ;;; ============================================================
+;;; Antigravity: Google's agent (Gemini models) over ACP
+;;; ============================================================
+
+(declare-function agent-shell-antigravity-start-agent "agent-shell-antigravity")
+
+;;;###autoload
+(defun kdb-claude-antigravity (&optional dir)
+  "Start an Antigravity session (agy acp, Gemini models) in DIR.
+DIR is the project root; with a prefix argument, or outside a project,
+pick it.  The region, Dired files or this file become its first input,
+as for Claude.  In the session, C-c C-v picks the model and C-c C-m the
+mode (default / accept-edits / plan).  agy signs in with your Google
+account; if it says to log in, run: agy acp --login"
+  (interactive
+   (list (when (or current-prefix-arg (not (project-current)))
+           (kdb-claude-read-directory "Project: "))))
+  (require 'agent-shell-antigravity)
+  (unless (executable-find (car agent-shell-antigravity-acp-command))
+    (user-error "agy not found; install the Antigravity CLI (~/.gemini/bin/agy)"))
+  (let* ((dir (file-name-as-directory
+               (expand-file-name (or dir (if (project-current)
+                                             (project-root (project-current))
+                                           default-directory)))))
+         (default-directory dir)
+         (agent-shell-cwd-function (lambda () dir))
+         (agent-shell-context-sources kdb-claude--context-sources))
+    (agent-shell-antigravity-start-agent)))
+
+;;; ============================================================
 ;;; Menu
 ;;; ============================================================
 
@@ -3097,7 +3126,8 @@ session to stop."
     ("p" "New in a folder…" kdb-claude-new-in-folder)
     ("z" "Throwaway (one-off question)" kdb-claude-scratch)
     ("t" "Schedule a session" kdb-claude-schedule)
-    ("m" "New with another model" kdb-claude-start-model)]
+    ("m" "New with another model" kdb-claude-start-model)
+    ("G" "New Antigravity (Gemini)" kdb-claude-antigravity)]
    ["Send & review"
     ("s" "Region/files/note/this file → session" kdb-claude-send)
     ("v" "Review my changes" kdb-claude-review)
