@@ -114,6 +114,46 @@ itself shows messages as usual.  For `set-message-functions'."
 (advice-add 'package-refresh-contents :after
             (lambda (&rest _) (setq kdb--package-list-refreshed t)))
 
+;; NEO Emacs checks TLS certificates against the Mozilla roots it carries and
+;; `gnutls-trustfiles', not the system's store.  A work machine whose proxy
+;; re-signs HTTPS with a company root (UnknownIssuer on every archive) needs
+;; that root: the keychain's (macOS) or the root store's (Windows) go in a
+;; file, made again each week.  Linux's CA bundle is in the list already.
+(defun kdb-neomacs--system-roots ()
+  "A PEM file of the roots the system trusts, or nil on Linux or failure."
+  (when-let* ((command
+               (pcase system-type
+                 ('darwin
+                  `("security" "find-certificate" "-a" "-p"
+                    ,@(seq-filter #'file-exists-p
+                                  (list "/Library/Keychains/System.keychain"
+                                        (expand-file-name "~/Library/Keychains/login.keychain-db")))))
+                 ('windows-nt
+                  '("powershell" "-NoProfile" "-NonInteractive" "-Command"
+                    "Get-ChildItem Cert:\\LocalMachine\\Root,Cert:\\CurrentUser\\Root | ForEach-Object { '-----BEGIN CERTIFICATE-----'; [Convert]::ToBase64String($_.RawData, 'InsertLineBreaks'); '-----END CERTIFICATE-----' }"))))
+              (file (expand-file-name "system-roots.pem" package-user-dir)))
+    (unless (and (file-exists-p file)
+                 (< (float-time (time-since (file-attribute-modification-time (file-attributes file))))
+                    (* 7 24 3600)))
+      (make-directory package-user-dir t)
+      (with-temp-file file
+        (ignore-errors (apply #'call-process (car command) nil t nil (cdr command)))))
+    (if (string-match-p "BEGIN CERTIFICATE"
+                        (with-temp-buffer (insert-file-contents file nil 0 200) (buffer-string)))
+        file
+      ;; None exported: the next start tries again.
+      (delete-file file)
+      nil)))
+
+(when kdb-neomacs-p
+  (with-eval-after-load 'gnutls
+    ;; And a company bundle the environment names for other tools.
+    (dolist (file (cons (kdb-neomacs--system-roots)
+                        (mapcar #'getenv '("SSL_CERT_FILE" "NODE_EXTRA_CA_CERTS"
+                                           "REQUESTS_CA_BUNDLE" "CURL_CA_BUNDLE"))))
+      (when (and file (file-readable-p file))
+        (add-to-list 'gnutls-trustfiles file t)))))
+
 ;; NEO Emacs has its own packages: install what GNU Emacs has (custom.el
 ;; lists it), which the lisp/ modules need.  Their .elc can't install it,
 ;; since use-package installs while compiling, and GNU Emacs compiled them.

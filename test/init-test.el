@@ -983,6 +983,31 @@
       (should (= (point) 80))
       (should (equal cursor-type (default-value 'cursor-type))))))
 
+;; NEO Emacs trusts the system's roots (a company proxy's) from a file made weekly.
+(ert-deftest neomacs-system-roots-exported-and-reused ()
+  (let* ((package-user-dir (make-temp-file "roots" t))
+         (system-type 'darwin)
+         (calls 0)
+         (output "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"))
+    (unwind-protect
+        (cl-letf (((symbol-function 'call-process)
+                   (lambda (program &rest _) (should (equal program "security"))
+                     (cl-incf calls) (insert output) 0)))
+          (let ((file (kdb-neomacs--system-roots)))
+            (should (equal file (expand-file-name "system-roots.pem" package-user-dir)))
+            (should (equal (kdb-neomacs--system-roots) file))
+            (should (= calls 1)))                       ; this week's is reused
+          ;; Nothing exported: no file to trust, and the next start tries again.
+          (delete-file (expand-file-name "system-roots.pem" package-user-dir))
+          (setq output "")
+          (should-not (kdb-neomacs--system-roots))
+          (should-not (file-exists-p (expand-file-name "system-roots.pem" package-user-dir)))
+          (should-not (kdb-neomacs--system-roots))
+          (should (= calls 3))
+          (let ((system-type 'gnu/linux))                ; its CA bundle is listed already
+            (should-not (kdb-neomacs--system-roots))))
+      (delete-directory package-user-dir t))))
+
 ;;; init-test.el ends here
 
 (ert-deftest config-compiles-only-stale-modules-in-the-background ()
