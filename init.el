@@ -625,13 +625,24 @@ A chat or a shell isn't a file: changed all the time, and nothing to save."
 ;; NEO Emacs (`kdb-neomacs-p', early-init) animates windows on the GPU.  Not
 ;; scrolling, nor the cursor: a chat's output moves both with every chunk,
 ;; and the animation trailing behind reads as stutter.
+(defvar kdb-neomacs-animation-duration 0.08
+  "Seconds NEO Emacs takes to fade in, resize or move a window or popup.
+Its default, 0.15, makes opening things feel slow.")
+
 (defun kdb-neomacs-effects (&rest _)
-  "NEO Emacs's animations: resized and moved panes only.
+  "NEO Emacs's animations: panes and popups opening, resizing and moving,
+quickly (`kdb-neomacs-animation-duration').
 Set again for each frame: the renderer drops what comes before it exists."
   (when (require 'neomacs-effects nil t)
     (setopt neomacs-window-resize-enabled t
             neomacs-window-movement-enabled t
-            neomacs-cursor-motion-enabled nil)))
+            neomacs-cursor-motion-enabled nil)
+    (dolist (var '(neomacs-window-open-duration neomacs-window-close-duration
+                   neomacs-window-resize-duration neomacs-window-movement-duration
+                   neomacs-child-frame-open-duration neomacs-child-frame-close-duration
+                   neomacs-child-frame-resize-duration neomacs-child-frame-movement-duration))
+      (when (boundp var)
+        (customize-set-variable var kdb-neomacs-animation-duration)))))
 
 (defvar kdb-neomacs-scroll-speed 0.5
   "How far NEO Emacs scrolls per wheel or touchpad movement: 1.0 as it comes.")
