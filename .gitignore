@@ -9,6 +9,8 @@ tramp
 package-quickstart.el
 tutorial/
 elpa/
+elpa-neomacs/
+var-neomacs/
 eln-cache/
 url/
 eshell/history

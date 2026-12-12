@@ -97,6 +97,7 @@ Small coding models via [Ollama](https://ollama.com), sized for a 4 GB GPU; noth
 - Evil mode (opt-in per project/buffer, `C-c t v`)
 - EPA symmetric encryption (`C-c s e` / `C-c s d`)
 - Smooth pixel scrolling with momentum
+- Runs in [NEO Emacs](https://github.com/eval-exec/neomacs) too, beside GNU Emacs: GPU scroll, pane and cursor animations there, with its own packages (`elpa-neomacs/`), saved state (`var-neomacs/`) and server (`neomacs`)
 - Custom minimal mode line
 - Theme toggle with system-wide dark/light switching (EXWM)
 

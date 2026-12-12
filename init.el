@@ -93,7 +93,7 @@ itself shows messages as usual.  For `set-message-functions'."
 ;; Installs rebuild the quickstart file (early-init, Windows); build it the
 ;; first time too.
 (when (and (bound-and-true-p package-quickstart)
-           (not (file-exists-p (locate-user-emacs-file "package-quickstart.el"))))
+           (not (file-exists-p package-quickstart-file)))
   (run-with-idle-timer 2 nil (lambda ()
                                (require 'package)
                                (package-quickstart-refresh))))
@@ -113,6 +113,16 @@ itself shows messages as usual.  For `set-message-functions'."
 ;; list; count that, or the first install downloads the list twice.
 (advice-add 'package-refresh-contents :after
             (lambda (&rest _) (setq kdb--package-list-refreshed t)))
+
+;; NEO Emacs has its own packages: install what GNU Emacs has (custom.el
+;; lists it), which the lisp/ modules need.  Their .elc can't install it,
+;; since use-package installs while compiling, and GNU Emacs compiled them.
+(when kdb-neomacs-p
+  (require 'package-vc)        ; package too; custom.el's lists apply as they load
+  (dolist (pkg package-selected-packages)
+    (unless (or (package-installed-p pkg) (assq pkg package-vc-selected-packages))
+      (with-demoted-errors "Installing %S" (package-install pkg))))
+  (with-demoted-errors "Installing from git: %S" (package-vc-install-selected-packages)))
 
 ;;; Package Management ========================================= ;;
 
@@ -302,7 +312,7 @@ they were in them; side panels stay put."
 
 ;; Create var directory for cleaner organization
 (defvar user-emacs-var-directory
-  (expand-file-name "var/" user-emacs-directory)
+  (expand-file-name (if kdb-neomacs-p "var-neomacs/" "var/") user-emacs-directory)
   "Directory for storing variable data files.")
 
 (unless (file-directory-p user-emacs-var-directory)
@@ -513,12 +523,8 @@ A chat or a shell isn't a file: changed all the time, and nothing to save."
 (display-time-mode t)
 (run-with-idle-timer 1 nil (lambda () (ignore-errors (display-battery-mode t))))
 
-;; NEO Emacs (neomacs): this Lisp on a Rust core that draws on the GPU, and
-;; animates scrolling, the cursor and windows there.  Its primitive tells it
-;; from GNU Emacs, in batch and a daemon too.
-(defconst kdb-neomacs-p (fboundp 'neomacs--effect-set)
-  "Non-nil in NEO Emacs.")
-
+;; NEO Emacs (`kdb-neomacs-p', early-init) animates scrolling, the cursor
+;; and windows on the GPU.
 (defun kdb-neomacs-effects (&rest _)
   "NEO Emacs's animations: scrolling, resized and moved panes, the cursor.
 Set again for each frame: the renderer drops what comes before it exists."
@@ -1584,8 +1590,13 @@ and refresh it in the background."
 ;; Full path for askpass and for Claude sessions starting sibling sessions;
 ;; Emacs's bin dir isn't always on PATH (Windows).
 (setenv "EMACSCLIENT"
-        (expand-file-name (if (eq system-type 'windows-nt) "emacsclient.exe" "emacsclient")
+        (expand-file-name (concat (if kdb-neomacs-p "neomacsclient" "emacsclient")
+                                  (and (eq system-type 'windows-nt) ".exe"))
                           invocation-directory))
+;; Their emacsclient reaches this Emacs: NEO Emacs serves under its own name.
+(when kdb-neomacs-p
+  (setenv "EMACS_SOCKET_NAME" server-name)
+  (setenv "EMACS_SERVER_FILE" server-name))
 
 ;; SSH/Git passphrase prompts via emacs-askpass (subprocesses have no TTY).
 (let ((askpass (seq-find #'file-exists-p
@@ -1601,14 +1612,18 @@ and refresh it in the background."
 ;; server-running-p trusts any live PID; on Windows a reused PID leaves a
 ;; stale server file that blocks server-start and --daemon.
 (when (eq system-type 'windows-nt)
-  (let ((file (locate-user-emacs-file "server/server")))
+  (let ((file (expand-file-name (if kdb-neomacs-p "neomacs" "server")
+                                (locate-user-emacs-file "server/"))))
     (when (file-exists-p file)
       (let ((pid (with-temp-buffer
                    (insert-file-contents-literally file)
                    (and (looking-at "127\\.0\\.0\\.1:[0-9]+ \\([0-9]+\\)")
-                        (string-to-number (match-string 1))))))
-        (unless (and pid (string-prefix-p
-                          "emacs" (or (alist-get 'comm (process-attributes pid)) "") t))
+                        (string-to-number (match-string 1)))))
+            (case-fold-search t))
+        ;; emacs.exe, or neomacs.exe / runneomacs.exe
+        (unless (and pid (string-match-p
+                          "\\`\\(?:run\\)?\\(?:neo\\)?emacs"
+                          (or (alist-get 'comm (process-attributes pid)) "")))
           (delete-file file))))))
 
 (add-hook 'after-init-hook
@@ -2212,6 +2227,9 @@ A daemon keeps running, and has nothing to save from afterwards."
                                  (unless (daemonp) (kdb-tabs-restore))))
   (when (daemonp)
     (add-hook 'server-after-make-frame-hook #'kdb-tabs-restore))
+  ;; NEO Emacs keeps its own tabs.
+  (when kdb-neomacs-p
+    (setq tabspaces-session-file (expand-file-name "tabsession.el" user-emacs-var-directory)))
   :custom
   (tabspaces-keymap-prefix "C-c TAB")
   (tabspaces-use-filtered-buffers-as-default (not (eq window-system 'x))) ; EXWM apps stay global
@@ -2328,9 +2346,11 @@ Set in personal.el, e.g. (setq kdb-evil-project-list \\='(\"/path/to/project\"))
 ;; All of them after a package update: they hold its macros as they were.
 (defun kdb-compile-config ()
   "Byte-compile the lisp/ modules newer than their .elc, in the background.
-All of them when a package was installed or updated since."
+All of them when a package was installed or updated since.  Not from NEO
+Emacs: the .elc are shared, built against GNU Emacs's packages."
   (interactive)
-  (when-let* ((all (directory-files (locate-user-emacs-file "lisp") t "\\`init-.*\\.el\\'"))
+  (when-let* (((not kdb-neomacs-p))
+              (all (directory-files (locate-user-emacs-file "lisp") t "\\`init-.*\\.el\\'"))
               (files (if (seq-some (lambda (el) (file-newer-than-file-p package-user-dir (concat el "c")))
                                    all)
                          all

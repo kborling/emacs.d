@@ -9,6 +9,18 @@
 
 ;;; Code:
 
+;; NEO Emacs (neomacs), a Rust and GPU Emacs, runs this config too, beside
+;; GNU Emacs: with its own packages (each compiles them its own way), saved
+;; state (`user-emacs-var-directory') and server, so either runs, even both.
+;; Its primitive tells it apart, in batch and a daemon too.
+(defconst kdb-neomacs-p (fboundp 'neomacs--effect-set)
+  "Non-nil in NEO Emacs.")
+
+(when kdb-neomacs-p
+  (setq package-user-dir (locate-user-emacs-file "elpa-neomacs/")
+        package-quickstart-file (expand-file-name "package-quickstart.el" package-user-dir)
+        server-name "neomacs"))
+
 ;; Maximize GC threshold during startup, restore after
 (setq gc-cons-threshold most-positive-fixnum
       gc-cons-percentage 0.6
