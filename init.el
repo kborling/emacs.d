@@ -675,7 +675,8 @@ By `kdb-neomacs-scroll-speed': the deltas NEO Emacs gives scroll too far."
   (add-hook 'enable-theme-functions #'kdb-neomacs--sync-cursor-color)
   (advice-add 'pixel-scroll-precision :filter-args #'kdb-neomacs--scale-scroll))
 
-;; NEO Emacs's GPU terminal on C-c t t (see `kdb-eat-new').  It starts in
+;; NEO Emacs's GPU terminal, M-x kdb-neo-term.  Not on C-c t t yet: it draws
+;; white on black in xterm's colours, whatever the theme.  Alone it starts in
 ;; the directory Emacs started in, at 80x24 whatever its window: here, it's
 ;; sent a cd and kept the size of its window.
 (defvar neo-term--id)
@@ -1008,14 +1009,10 @@ Then the Claude module again: init.el resets `display-buffer-alist', and
 
 (defun kdb-eat-new ()
   "Create a new terminal: eat (GUI), term (terminal), or pwsh on Windows.
-In NEO Emacs's GUI, its GPU terminal (neo-term), except on Windows.
 Names buffer after the directory for easier identification."
   (interactive)
   (let ((dir (abbreviate-file-name default-directory)))
-    (cond ((and kdb-neomacs-p (display-graphic-p) (fboundp 'neo-term)
-                (not (eq system-type 'windows-nt)))
-           (kdb-neo-term))
-          ((eq system-type 'windows-nt)
+    (cond ((eq system-type 'windows-nt)
            ;; eat launches everything through /usr/bin/env sh
            (let ((explicit-shell-file-name (or (executable-find "pwsh")
                                                (executable-find "powershell")

@@ -1008,15 +1008,9 @@
             (should-not (kdb-neomacs--system-roots))))
       (delete-directory package-user-dir t))))
 
-;; NEO Emacs: C-c t t opens its GPU terminal, kept the size of its window.
-(ert-deftest neomacs-terminal-on-c-c-t-t ()
-  (let (opened sized)
-    (cl-letf (((symbol-function 'kdb-neo-term) (lambda () (setq opened t)))
-              ((symbol-function 'neo-term) #'ignore)
-              ((symbol-function 'display-graphic-p) (lambda (&rest _) t)))
-      (let ((kdb-neomacs-p t) (system-type 'gnu/linux))
-        (kdb-eat-new))
-      (should opened))
+;; NEO Emacs: its GPU terminal kept the size of its window.
+(ert-deftest neomacs-terminal-fits-its-window ()
+  (let (sized)
     (with-temp-buffer
       (set-window-buffer (selected-window) (current-buffer))
       (setq-local neo-term--id 7)
