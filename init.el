@@ -641,8 +641,6 @@ Set again for each frame: the renderer drops what comes before it exists."
             neomacs-effect-theme-transition '(:enabled t :duration 0.3 :easing ease-out-quad)
             neomacs-effect-inactive-dim '(:enabled t :opacity 0.15))
     (kdb-neomacs--sync-cursor-color)
-    (unless (or kdb-l-cursor-mode (not (display-graphic-p)))
-      (kdb-l-cursor-mode 1))
     (dolist (var '(neomacs-window-open-duration neomacs-window-close-duration
                    neomacs-window-resize-duration neomacs-window-movement-duration
                    neomacs-child-frame-open-duration neomacs-child-frame-close-duration
@@ -676,86 +674,6 @@ By `kdb-neomacs-scroll-speed': the deltas NEO Emacs gives scroll too far."
   (add-hook 'server-after-make-frame-hook #'kdb-neomacs-effects)
   (add-hook 'enable-theme-functions #'kdb-neomacs--sync-cursor-color)
   (advice-add 'pixel-scroll-precision :filter-args #'kdb-neomacs--scale-scroll))
-
-;; An L cursor in NEO Emacs: its bar, and a foot as thick along the bottom of
-;; the character at point, drawn by a frame shader over the frame (the bar is
-;; drawn over that).  Lisp tells it where, after each redisplay.  A frame
-;; shader makes NEO Emacs render every frame, and one other (M-x
-;; neomacs-shaders-crt...) replaces it: M-x kdb-l-cursor-mode turns it off.
-(defconst kdb-l-cursor--shader
-  "void mainImage(out vec4 fragColor, in vec2 fragCoord) {
-    vec2 p = vec2(fragCoord.x, iResolution.y - fragCoord.y);
-    fragColor = texture(iChannel0, p / iResolution.xy);
-    vec4 r = u_foot() * (iResolution.z > 0.0 ? iResolution.z : 1.0);
-    if (p.x >= r.x && p.x < r.x + r.z && p.y >= r.y && p.y < r.y + r.w)
-        fragColor = vec4(u_color(), 1.0);
-}"
-  "GLSL drawing the foot: rectangle `foot' (x y w h, logical pixels from the
-frame's top left) in `color' (linear RGB), over the frame.")
-
-(defvar kdb-l-cursor--foot nil "The foot's rectangle, as last sent.")
-(defvar kdb-l-cursor--timer nil)
-
-(defun kdb-l-cursor--color ()
-  "The cursor's colour, as the shader's linear RGB."
-  (require 'color)
-  (apply #'vector (mapcar (lambda (c) (float (expt c 2.2)))
-                          (color-name-to-rgb (or (face-background 'cursor nil t) "white")))))
-
-(defun kdb-l-cursor--rect ()
-  "Where the foot goes: under point in the selected window, if a bar shows there."
-  (let ((window (frame-selected-window)))
-    (or (with-current-buffer (window-buffer window)
-          (when-let* ((width (cond ((eq cursor-type 'bar) 2)
-                                   ((eq (car-safe cursor-type) 'bar) (cdr cursor-type))))
-                      (posn (posn-at-point (window-point window) window))
-                      (xy (posn-x-y posn)))
-            (pcase-let ((`(,left ,top . ,_) (window-inside-pixel-edges window))
-                        (`(,w . ,h) (posn-object-width-height posn)))
-              (let ((w (if (and w (> w 0)) w (frame-char-width)))
-                    (h (if (and h (> h 0)) h (window-font-height window))))
-                (vector (float (+ left (car xy))) (float (- (+ top (cdr xy) h) width))
-                        (float w) (float width))))))
-        [0.0 0.0 0.0 0.0])))
-
-(defun kdb-l-cursor--update ()
-  "Send the foot's place, if it moved."
-  (setq kdb-l-cursor--timer nil)
-  (let ((rect (kdb-l-cursor--rect)))
-    (unless (equal rect kdb-l-cursor--foot)
-      (setq kdb-l-cursor--foot rect)
-      (ignore-errors (neomacs-frame-shader-set-uniform 'foot rect)))))
-
-(defun kdb-l-cursor--schedule (&rest _)
-  "After this redisplay, move the foot: only then is point's place known.
-For `pre-redisplay-functions'."
-  (unless kdb-l-cursor--timer
-    (setq kdb-l-cursor--timer (run-with-timer 0 nil #'kdb-l-cursor--update))))
-
-(defun kdb-l-cursor--recolor (&rest _)
-  "The foot in the cursor's colour, after a theme change."
-  (ignore-errors (neomacs-frame-shader-set-uniform 'color (kdb-l-cursor--color))))
-
-(define-minor-mode kdb-l-cursor-mode
-  "An L cursor in NEO Emacs: the bar, and a foot along the character's bottom.
-Steady: the foot can't blink with the bar."
-  :global t
-  (if kdb-l-cursor-mode
-      (condition-case err
-          (progn
-            (neomacs-frame-shader kdb-l-cursor--shader 'glsl
-                                  `((foot . [0.0 0.0 0.0 0.0]) (color . ,(kdb-l-cursor--color))))
-            (setq kdb-l-cursor--foot nil)
-            (blink-cursor-mode -1)
-            (add-hook 'pre-redisplay-functions #'kdb-l-cursor--schedule)
-            (add-hook 'enable-theme-functions #'kdb-l-cursor--recolor))
-        ;; A software renderer (no GPU) refuses frame shaders.
-        (error (setq kdb-l-cursor-mode nil)
-               (message "No L cursor: %s" (error-message-string err))))
-    (remove-hook 'pre-redisplay-functions #'kdb-l-cursor--schedule)
-    (remove-hook 'enable-theme-functions #'kdb-l-cursor--recolor)
-    (ignore-errors (neomacs-frame-shader nil))
-    (blink-cursor-mode 1)))
 
 ;; NEO Emacs's GPU terminal on C-c t t (see `kdb-eat-new').  It starts in
 ;; the directory Emacs started in, at 80x24 whatever its window: here, it's
