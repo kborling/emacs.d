@@ -636,13 +636,26 @@ Set again for each frame: the renderer drops what comes before it exists."
   (when (require 'neomacs-effects nil t)
     (setopt neomacs-window-resize-enabled t
             neomacs-window-movement-enabled t
-            neomacs-cursor-motion-enabled nil)
+            neomacs-cursor-motion-enabled nil
+            ;; A theme switch (s-t) fades over; panes not in use are dimmed.
+            neomacs-effect-theme-transition '(:enabled t :duration 0.3 :easing ease-out-quad)
+            neomacs-effect-inactive-dim '(:enabled t :opacity 0.15))
+    (kdb-neomacs--sync-cursor-color)
+    (unless (or kdb-l-cursor-mode (not (display-graphic-p)))
+      (kdb-l-cursor-mode 1))
     (dolist (var '(neomacs-window-open-duration neomacs-window-close-duration
                    neomacs-window-resize-duration neomacs-window-movement-duration
                    neomacs-child-frame-open-duration neomacs-child-frame-close-duration
                    neomacs-child-frame-resize-duration neomacs-child-frame-movement-duration))
       (when (boundp var)
         (customize-set-variable var kdb-neomacs-animation-duration)))))
+
+;; NEO Emacs keeps drawing the cursor in the colour it had before a theme
+;; change, until told.
+(defun kdb-neomacs--sync-cursor-color (&rest _)
+  "Tell NEO Emacs the cursor's colour, as a theme just set it."
+  (when-let* ((color (face-background 'cursor nil t)))
+    (set-cursor-color color)))
 
 (defvar kdb-neomacs-scroll-speed 0.5
   "How far NEO Emacs scrolls per wheel or touchpad movement: 1.0 as it comes.")
@@ -661,7 +674,117 @@ By `kdb-neomacs-scroll-speed': the deltas NEO Emacs gives scroll too far."
 (when kdb-neomacs-p
   (add-hook 'window-setup-hook #'kdb-neomacs-effects)
   (add-hook 'server-after-make-frame-hook #'kdb-neomacs-effects)
+  (add-hook 'enable-theme-functions #'kdb-neomacs--sync-cursor-color)
   (advice-add 'pixel-scroll-precision :filter-args #'kdb-neomacs--scale-scroll))
+
+;; An L cursor in NEO Emacs: its bar, and a foot as thick along the bottom of
+;; the character at point, drawn by a frame shader over the frame (the bar is
+;; drawn over that).  Lisp tells it where, after each redisplay.  A frame
+;; shader makes NEO Emacs render every frame, and one other (M-x
+;; neomacs-shaders-crt...) replaces it: M-x kdb-l-cursor-mode turns it off.
+(defconst kdb-l-cursor--shader
+  "void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    vec2 p = vec2(fragCoord.x, iResolution.y - fragCoord.y);
+    fragColor = texture(iChannel0, p / iResolution.xy);
+    vec4 r = u_foot() * (iResolution.z > 0.0 ? iResolution.z : 1.0);
+    if (p.x >= r.x && p.x < r.x + r.z && p.y >= r.y && p.y < r.y + r.w)
+        fragColor = vec4(u_color(), 1.0);
+}"
+  "GLSL drawing the foot: rectangle `foot' (x y w h, logical pixels from the
+frame's top left) in `color' (linear RGB), over the frame.")
+
+(defvar kdb-l-cursor--foot nil "The foot's rectangle, as last sent.")
+(defvar kdb-l-cursor--timer nil)
+
+(defun kdb-l-cursor--color ()
+  "The cursor's colour, as the shader's linear RGB."
+  (require 'color)
+  (apply #'vector (mapcar (lambda (c) (float (expt c 2.2)))
+                          (color-name-to-rgb (or (face-background 'cursor nil t) "white")))))
+
+(defun kdb-l-cursor--rect ()
+  "Where the foot goes: under point in the selected window, if a bar shows there."
+  (let ((window (frame-selected-window)))
+    (or (with-current-buffer (window-buffer window)
+          (when-let* ((width (cond ((eq cursor-type 'bar) 2)
+                                   ((eq (car-safe cursor-type) 'bar) (cdr cursor-type))))
+                      (posn (posn-at-point (window-point window) window))
+                      (xy (posn-x-y posn)))
+            (pcase-let ((`(,left ,top . ,_) (window-inside-pixel-edges window))
+                        (`(,w . ,h) (posn-object-width-height posn)))
+              (let ((w (if (and w (> w 0)) w (frame-char-width)))
+                    (h (if (and h (> h 0)) h (window-font-height window))))
+                (vector (float (+ left (car xy))) (float (- (+ top (cdr xy) h) width))
+                        (float w) (float width))))))
+        [0.0 0.0 0.0 0.0])))
+
+(defun kdb-l-cursor--update ()
+  "Send the foot's place, if it moved."
+  (setq kdb-l-cursor--timer nil)
+  (let ((rect (kdb-l-cursor--rect)))
+    (unless (equal rect kdb-l-cursor--foot)
+      (setq kdb-l-cursor--foot rect)
+      (ignore-errors (neomacs-frame-shader-set-uniform 'foot rect)))))
+
+(defun kdb-l-cursor--schedule (&rest _)
+  "After this redisplay, move the foot: only then is point's place known.
+For `pre-redisplay-functions'."
+  (unless kdb-l-cursor--timer
+    (setq kdb-l-cursor--timer (run-with-timer 0 nil #'kdb-l-cursor--update))))
+
+(defun kdb-l-cursor--recolor (&rest _)
+  "The foot in the cursor's colour, after a theme change."
+  (ignore-errors (neomacs-frame-shader-set-uniform 'color (kdb-l-cursor--color))))
+
+(define-minor-mode kdb-l-cursor-mode
+  "An L cursor in NEO Emacs: the bar, and a foot along the character's bottom.
+Steady: the foot can't blink with the bar."
+  :global t
+  (if kdb-l-cursor-mode
+      (condition-case err
+          (progn
+            (neomacs-frame-shader kdb-l-cursor--shader 'glsl
+                                  `((foot . [0.0 0.0 0.0 0.0]) (color . ,(kdb-l-cursor--color))))
+            (setq kdb-l-cursor--foot nil)
+            (blink-cursor-mode -1)
+            (add-hook 'pre-redisplay-functions #'kdb-l-cursor--schedule)
+            (add-hook 'enable-theme-functions #'kdb-l-cursor--recolor))
+        ;; A software renderer (no GPU) refuses frame shaders.
+        (error (setq kdb-l-cursor-mode nil)
+               (message "No L cursor: %s" (error-message-string err))))
+    (remove-hook 'pre-redisplay-functions #'kdb-l-cursor--schedule)
+    (remove-hook 'enable-theme-functions #'kdb-l-cursor--recolor)
+    (ignore-errors (neomacs-frame-shader nil))
+    (blink-cursor-mode 1)))
+
+;; NEO Emacs's GPU terminal on C-c t t (see `kdb-eat-new').  It starts in
+;; the directory Emacs started in, at 80x24 whatever its window: here, it's
+;; sent a cd and kept the size of its window.
+(defvar neo-term--id)
+(declare-function neo-term "neo-term")
+(declare-function neo-term--resize "neo-term")
+(declare-function neo-term--write "neo-term")
+
+(defun kdb-neo-term--fit (window)
+  "Size WINDOW's terminal to it.
+For `window-size-change-functions' and `window-buffer-change-functions'."
+  (with-current-buffer (window-buffer window)
+    (when (bound-and-true-p neo-term--id)
+      (neo-term--resize neo-term--id (window-max-chars-per-line window)
+                        (window-body-height window)))))
+
+(defun kdb-neo-term ()
+  "A neo-term in this buffer's directory, the size of its window."
+  (interactive)
+  (let ((dir (expand-file-name default-directory)))
+    (neo-term)
+    (when neo-term--id
+      (kdb-neo-term--fit (selected-window))
+      ;; Resized, or shown in another window.
+      (add-hook 'window-size-change-functions #'kdb-neo-term--fit nil t)
+      (add-hook 'window-buffer-change-functions #'kdb-neo-term--fit nil t)
+      (unless (file-remote-p dir)
+        (neo-term--write neo-term--id (format "cd %s && clear\r" (shell-quote-argument dir)))))))
 
 ;; Smooth scrolling (GUI only).  NEO Emacs turns pixel scrolling on itself;
 ;; momentum and interpolation there made scrolling jump.
@@ -967,10 +1090,14 @@ Then the Claude module again: init.el resets `display-buffer-alist', and
 
 (defun kdb-eat-new ()
   "Create a new terminal: eat (GUI), term (terminal), or pwsh on Windows.
+In NEO Emacs's GUI, its GPU terminal (neo-term), except on Windows.
 Names buffer after the directory for easier identification."
   (interactive)
   (let ((dir (abbreviate-file-name default-directory)))
-    (cond ((eq system-type 'windows-nt)
+    (cond ((and kdb-neomacs-p (display-graphic-p) (fboundp 'neo-term)
+                (not (eq system-type 'windows-nt)))
+           (kdb-neo-term))
+          ((eq system-type 'windows-nt)
            ;; eat launches everything through /usr/bin/env sh
            (let ((explicit-shell-file-name (or (executable-find "pwsh")
                                                (executable-find "powershell")

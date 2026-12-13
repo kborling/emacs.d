@@ -1008,6 +1008,36 @@
             (should-not (kdb-neomacs--system-roots))))
       (delete-directory package-user-dir t))))
 
+;; NEO Emacs: the L cursor's foot under point, as thick as the bar.
+(ert-deftest neomacs-l-cursor-foot-under-point ()
+  (with-temp-buffer
+    (set-window-buffer (selected-window) (current-buffer))
+    (cl-letf (((symbol-function 'posn-at-point) (lambda (&rest _) 'posn))
+              ((symbol-function 'posn-x-y) (lambda (_) '(36 . 761)))
+              ((symbol-function 'posn-object-width-height) (lambda (_) '(9 . 23)))
+              ((symbol-function 'window-inside-pixel-edges) (lambda (&rest _) '(8 50 1912 1008))))
+      ;; Where NEO Emacs drew the bar: x 44, y 811, 3x23.
+      (let ((cursor-type '(bar . 3)))
+        (should (equal (kdb-l-cursor--rect) [44.0 831.0 9.0 3.0])))
+      (let ((cursor-type 'box))                       ; no bar, no foot
+        (should (equal (kdb-l-cursor--rect) [0.0 0.0 0.0 0.0]))))))
+
+;; NEO Emacs: C-c t t opens its GPU terminal, kept the size of its window.
+(ert-deftest neomacs-terminal-on-c-c-t-t ()
+  (let (opened sized)
+    (cl-letf (((symbol-function 'kdb-neo-term) (lambda () (setq opened t)))
+              ((symbol-function 'neo-term) #'ignore)
+              ((symbol-function 'display-graphic-p) (lambda (&rest _) t)))
+      (let ((kdb-neomacs-p t) (system-type 'gnu/linux))
+        (kdb-eat-new))
+      (should opened))
+    (with-temp-buffer
+      (set-window-buffer (selected-window) (current-buffer))
+      (setq-local neo-term--id 7)
+      (cl-letf (((symbol-function 'neo-term--resize) (lambda (&rest args) (setq sized args))))
+        (kdb-neo-term--fit (selected-window)))
+      (should (equal sized (list 7 (window-max-chars-per-line) (window-body-height)))))))
+
 ;;; init-test.el ends here
 
 (ert-deftest config-compiles-only-stale-modules-in-the-background ()

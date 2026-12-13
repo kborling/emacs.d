@@ -1291,6 +1291,15 @@
     (kill-buffer session)
     (delete-directory root t) (delete-directory gone t)))
 
+;; NEO Emacs notifies on any OS (macOS has no D-Bus for notifications.el).
+(ert-deftest notify-through-neomacs-when-there ()
+  (let (shown)
+    (cl-letf (((symbol-function 'kdb-claude--emacs-focused-p) #'ignore)
+              ((symbol-function 'neomacs-notify) (lambda (&rest args) (setq shown args))))
+      (kdb-claude--notify nil "Claude" "needs you"))
+    (should (equal (car shown) "Claude"))
+    (should (string-prefix-p "needs you" (cadr shown)))))
+
 ;;; claude-artifacts-test.el ends here
 
 (ert-deftest paths-from-another-worktree-and-bare-folders-are-links ()

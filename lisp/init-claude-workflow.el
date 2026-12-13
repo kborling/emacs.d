@@ -246,7 +246,9 @@ what, and how to answer; not over a prompt you're answering."
 (defun kdb-claude--notify (_buffer title body)
   "Show TITLE/BODY as a desktop notification, only when Emacs isn't focused."
   (unless (kdb-claude--emacs-focused-p)
-    (cond ((fboundp 'w32-notification-notify)
+    (cond ((fboundp 'neomacs-notify)             ; NEO Emacs: any OS, macOS included
+           (neomacs-notify title (concat body "  (C-c ' in Emacs)")))
+          ((fboundp 'w32-notification-notify)
            (when kdb-claude--notification
              (w32-notification-close kdb-claude--notification))
            (setq kdb-claude--notification
