@@ -862,18 +862,24 @@ be found until the first emacsclient frame opens."
 (add-hook 'prog-mode-hook #'hl-line-mode)
 
 (use-package acme-theme
+  :vc (:url "https://github.com/kborling/acme-emacs-theme" :rev :newest)
   :defer t
-  :config
-  ;; Accessibility fixes — keep acme character, improve readability
-  (custom-theme-set-faces
-   'acme
-   '(font-lock-comment-face ((t (:foreground "#6E6E5E" :slant italic))))
-   '(font-lock-doc-face ((t (:foreground "#6E6E5E" :slant italic))))
-   '(font-lock-type-face ((t (:foreground "#5C5C00"))))
-   '(font-lock-constant-face ((t (:foreground "#5C5C00"))))
-   '(shadow ((t (:foreground "#7E7E6C"))))
-   '(region ((t (:background "#C8DFC8"))))
-   '(secondary-selection ((t (:background "#D8ECD8"))))))
+  :init
+  ;; Accessibility fixes — keep acme character, improve readability.
+  ;; Once acme is enabled: pushed while load-theme reads the file (as
+  ;; :config would), they'd sit beside the theme's own and lose to them.
+  (defun kdb-acme-overrides (theme)
+    "Apply this config's face tweaks when THEME is acme."
+    (when (eq theme 'acme)
+      (custom-theme-set-faces
+       'acme
+       '(font-lock-comment-face ((t (:foreground "#6E6E5E" :slant italic))))
+       '(font-lock-doc-face ((t (:foreground "#6E6E5E" :slant italic))))
+       '(font-lock-type-face ((t (:foreground "#5C5C00"))))
+       '(font-lock-constant-face ((t (:foreground "#5C5C00"))))
+       '(region ((t (:background "#C8DFC8"))))
+       '(secondary-selection ((t (:background "#D8ECD8")))))))
+  (add-hook 'enable-theme-functions #'kdb-acme-overrides))
 
 
 ;;; ============================================================
@@ -2364,17 +2370,30 @@ For `tab-bar-tab-name-format-functions'; graphical frames only."
                 (substring name at)))
     name))
 
+(defun kdb-tab-name-pad (tab i)
+  "TAB's name, number I, with room on either side in the tab's own face.
+NEO Emacs ignores a face's box width, which pads the tabs elsewhere.
+For `tab-bar-tab-name-format-function': padding outside every format
+function keeps the tab number first for those that look for it."
+  (let* ((name (tab-bar-tab-name-format-default tab i))
+         (pad (propertize " " 'display '(space :width (14))
+                          'face (get-text-property 0 'face name))))
+    (concat pad name pad)))
+
 (use-package tab-bar
   :ensure nil
   :hook (after-init . tab-bar-mode)
   :config
   (setq tab-bar-close-button-show nil
         tab-bar-new-button-show nil
-        tab-bar-tab-hints t)           ; Show tab numbers in tab names
+        tab-bar-tab-hints t            ; Show tab numbers in tab names
+        ;; A narrow gap between tabs; the themes pad inside each tab.
+        tab-bar-separator (propertize " " 'display '(space :width (4))))
   ;; NEO Emacs measures text slowly, and stretching tabs measures each one
   ;; on every redraw (a chat's output redraws many times a second).
   (when kdb-neomacs-p
-    (setq tab-bar-auto-width nil))
+    (setq tab-bar-auto-width nil
+          tab-bar-tab-name-format-function #'kdb-tab-name-pad))
   ;; Tabs, then on the right, once: Claude's count, the time, battery.
   ;; Unless EXWM already put its workspace and clock there.
   (unless (memq 'kdb-exwm-tab-bar-workspace-name tab-bar-format)
