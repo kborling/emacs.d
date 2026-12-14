@@ -1,0 +1,10 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(az account show *)",
+      "Bash(ssh-add -l)",
+      "Bash(az keyvault secret list *)",
+      "Bash(brew search *)"
+    ]
+  }
+}
