@@ -9,6 +9,10 @@
 ;; org tables (C-c o x there exports CSV or Excel), C-c C-t lists tables.
 ;; C-c d, from any buffer, has all of it in a menu.
 
+;; The menu is defined once transient loads; compiled without it, its
+;; macro would compile as a function call.
+(eval-when-compile (require 'transient))
+
 (defvar kdb-sql-connections nil
   "Saved connections for `kdb-sql-connect', as (NAME . PLIST); set in personal.el.
 PLIST has :product, `ms' (Azure SQL) or `postgres', :server, :database,

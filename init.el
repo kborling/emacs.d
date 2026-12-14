@@ -659,14 +659,30 @@ Set again for each frame: the renderer drops what comes before it exists."
   "How far NEO Emacs scrolls per wheel or touchpad movement: 1.0 as it comes.")
 
 (defun kdb-neomacs--scale-scroll (args)
-  "ARGS of `pixel-scroll-precision', its event's pixels scaled.
-By `kdb-neomacs-scroll-speed': the deltas NEO Emacs gives scroll too far."
+  "ARGS of `pixel-scroll-precision': its event with the wheel events waiting
+added in, scaled by `kdb-neomacs-scroll-speed', at most 90% of the window.
+A touchpad sends one every 8 ms or so, and a scroll step takes NEO Emacs
+about that long: one at a time, they queued while the hand moved (no
+redisplay while input waits) and played out after it lifted.  Past the
+window's height, `pixel-scroll-precision' would fall back to line scrolling."
   (pcase-let ((`(,event . ,rest) args))
     (if-let* ((delta (nth 4 event))
               ((consp delta)))
-        (let ((scaled (copy-sequence event)))
-          (setf (nth 4 scaled) (cons (car delta) (* kdb-neomacs-scroll-speed (cdr delta))))
-          (cons scaled rest))
+        (let ((dy (cdr delta)))
+          (catch 'done
+            (while (input-pending-p)
+              (let ((next (read-event nil nil 0)))
+                (if (and (memq (car-safe next) '(wheel-up wheel-down)) (consp (nth 4 next)))
+                    (setq dy (+ dy (cdr (nth 4 next))) event next)
+                  (when next (push next unread-command-events))
+                  (throw 'done nil)))))
+          (let* ((window (mwheel-event-window event))
+                 (limit (* 0.9 (window-text-height (if (framep window) (frame-selected-window window) window)
+                                                   t)))
+                 (scaled (copy-sequence event)))
+            (setf (nth 4 scaled)
+                  (cons (car delta) (max (- limit) (min limit (* kdb-neomacs-scroll-speed dy)))))
+            (cons scaled rest)))
       args)))
 
 (when kdb-neomacs-p

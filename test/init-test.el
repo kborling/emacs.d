@@ -1040,6 +1040,25 @@
             (kdb-neo-term-yank))))
       (should (equal sent "make test")))))
 
+;; NEO Emacs: the wheel events already waiting scroll as one, scaled and capped.
+(ert-deftest neomacs-scroll-events-waiting-add-up ()
+  (let* ((posn (posn-at-point))
+         (wheel (lambda (dy) (list 'wheel-up posn 1 nil (cons 0.0 dy))))
+         (queue (list (funcall wheel 20.0) (funcall wheel 30.0) ?x))
+         (kdb-neomacs-scroll-speed 0.5)
+         (unread-command-events nil))
+    (cl-letf (((symbol-function 'input-pending-p) (lambda (&rest _) (and queue t)))
+              ((symbol-function 'read-event) (lambda (&rest _) (pop queue)))
+              ((symbol-function 'window-text-height) (lambda (&rest _) 1000)))
+      (let ((args (kdb-neomacs--scale-scroll (list (funcall wheel 10.0)))))
+        (should (= (cdr (nth 4 (car args))) 30.0))          ; (10 + 20 + 30) / 2
+        (should (equal unread-command-events '(?x)))))       ; the key waits its turn
+    ;; One step never passes 90% of the window.
+    (cl-letf (((symbol-function 'input-pending-p) #'ignore)
+              ((symbol-function 'window-text-height) (lambda (&rest _) 100)))
+      (should (= (cdr (nth 4 (car (kdb-neomacs--scale-scroll (list (funcall wheel 400.0)))))) 90.0))
+      (should (= (cdr (nth 4 (car (kdb-neomacs--scale-scroll (list (funcall wheel -400.0)))))) -90.0)))))
+
 ;;; init-test.el ends here
 
 (ert-deftest config-compiles-only-stale-modules-in-the-background ()
