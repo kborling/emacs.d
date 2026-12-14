@@ -705,6 +705,26 @@ For `window-size-change-functions' and `window-buffer-change-functions'."
       (unless (file-remote-p dir)
         (neo-term--write neo-term--id (format "cd %s && clear\r" (shell-quote-argument dir)))))))
 
+;; neo-term draws its own cursor beside Emacs's, and sends every control key
+;; to the shell but C-c, so C-x (C-x k...), C-g and C-h went too.  As vterm
+;; does (`vterm-keymap-exceptions'), those stay Emacs's; C-c C-x sends C-x
+;; (nano), and C-y pastes the latest kill into the shell.
+(defun kdb-neo-term--one-cursor ()
+  "Only the terminal's cursor in a neo-term buffer."
+  (setq-local cursor-type nil))
+
+(defun kdb-neo-term-yank ()
+  "Type the latest kill into the terminal."
+  (interactive)
+  (neo-term--write neo-term--id (current-kill 0)))
+
+(with-eval-after-load 'neo-term
+  (dolist (key '("C-x" "C-g" "C-h"))
+    (keymap-unset neo-term-mode-map key t))
+  (keymap-set neo-term-mode-map "C-c C-x" #'neo-term-send-ctrl)
+  (keymap-set neo-term-mode-map "C-y" #'kdb-neo-term-yank)
+  (add-hook 'neo-term-mode-hook #'kdb-neo-term--one-cursor))
+
 ;; Smooth scrolling (GUI only).  NEO Emacs turns pixel scrolling on itself;
 ;; momentum and interpolation there made scrolling jump.
 (when (or (display-graphic-p) (daemonp))

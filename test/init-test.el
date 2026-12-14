@@ -1018,6 +1018,28 @@
         (kdb-neo-term--fit (selected-window)))
       (should (equal sized (list 7 (window-max-chars-per-line) (window-body-height)))))))
 
+;; NEO Emacs's terminal: one cursor, and C-x, C-g and C-h stay Emacs's.
+(ert-deftest neo-term-leaves-emacs-its-keys ()
+  (let ((file (expand-file-name "~/.local/share/neomacs/current/share/neomacs/lisp/neo-term.el")))
+    (skip-unless (file-exists-p file))
+    (load file nil t)
+    (dolist (key '("C-x" "C-g" "C-h"))
+      (should-not (keymap-lookup neo-term-mode-map key)))
+    (should (eq (keymap-lookup neo-term-mode-map "C-a") #'neo-term-send-ctrl))
+    (should (eq (keymap-lookup neo-term-mode-map "C-c C-x") #'neo-term-send-ctrl))
+    (should (eq (keymap-lookup neo-term-mode-map "C-y") #'kdb-neo-term-yank))
+    (with-temp-buffer
+      (neo-term-mode)
+      (should-not cursor-type))
+    (let (sent)
+      (cl-letf (((symbol-function 'neo-term--write) (lambda (_id text) (setq sent text))))
+        (with-temp-buffer
+          (setq-local neo-term--id 3)
+          (let ((interprogram-paste-function nil))   ; not the desktop clipboard
+            (kill-new "make test")
+            (kdb-neo-term-yank))))
+      (should (equal sent "make test")))))
+
 ;;; init-test.el ends here
 
 (ert-deftest config-compiles-only-stale-modules-in-the-background ()
