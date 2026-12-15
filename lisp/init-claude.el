@@ -695,6 +695,30 @@ branch, where it came from, directory."
     map)
   "Keymap for `kdb-claude-history-mode'.")
 
+(defun kdb-claude--history-columns (width)
+  "The history's columns for a window WIDTH wide.
+Title and Last asked share what the others leave, 2/5 and 3/5; Branch
+gets about 20, the rest of the line."
+  (let* ((free (max 60 (- width 2 12 16 20 5)))      ; and a space after each column
+         (title (round (* 0.4 free))))
+    (vector '("" 2 t) (list "Title" title t) (list "Last asked" (- free title) t)
+            '("When" 12 kdb-claude--history-sort-when) '("Project" 16 t) '("Branch" 0 t))))
+
+(defvar-local kdb-claude--history-width nil
+  "The window width the history's columns were last fitted to.")
+
+(defun kdb-claude--history-fit (&optional window)
+  "Fit the history's columns to WINDOW's width, redrawing when it changed.
+For `window-size-change-functions', so a resize or split refits them."
+  (when-let* ((window (or window (get-buffer-window nil t))))
+    (with-current-buffer (window-buffer window)
+      (let ((width (window-body-width window)))
+        (unless (eql width kdb-claude--history-width)
+          (setq kdb-claude--history-width width
+                tabulated-list-format (kdb-claude--history-columns width))
+          (tabulated-list-init-header)
+          (tabulated-list-print t))))))
+
 (define-derived-mode kdb-claude-history-mode tabulated-list-mode "Claude-History"
   "Past Claude sessions, newest first, most telling columns first.
 ● marks an open one.  Last asked is your last prompt that says something,
@@ -705,14 +729,16 @@ desktop, claude -p, sdk, or chat for imported claude.ai/Desktop chats)
 and its directory.  / narrows by any of those words; s to the sessions
 that mention something, and RET opens one at the first mention.
 \\{kdb-claude-history-mode-map}"
-  (setq tabulated-list-format [("" 2 t) ("Title" 40 t) ("Last asked" 52 t)
-                                ("When" 12 kdb-claude--history-sort-when)
-                                ("Project" 16 t) ("Branch" 0 t)]
+  (setq tabulated-list-format (kdb-claude--history-columns 120)
         tabulated-list-sort-key '("When" . t)
+        ;; The column names head the list; the header line has the keys.
+        tabulated-list-use-header-line nil
         tabulated-list-entries #'kdb-claude--history-entries)
   (setq-local eldoc-documentation-functions (list #'kdb-claude--history-preview))
   (eldoc-mode 1)
   (add-hook 'tabulated-list-revert-hook #'kdb-claude--history-refresh nil t)
+  (add-hook 'window-size-change-functions #'kdb-claude--history-fit nil t)
+  (tabulated-list-init-header)
   (setq-local header-line-format
               (substitute-command-keys
                "\\<kdb-claude-history-mode-map>\\[kdb-claude-history-open] open  \\[kdb-claude-history-resume] resume  \\[kdb-claude-history-kill] kill  \\[kdb-claude-history-copy-id] copy id  \\[kdb-claude-history-open-in-desktop] desktop  \\[kdb-claude-history-filter] filter  \\[kdb-claude-history-search] sessions mentioning  \\[kdb-claude-ask-archive] ask  \\[revert-buffer] refresh")))
@@ -728,6 +754,9 @@ Shows the archive as it is, then redraws once a background sync is done."
       (setq kdb-claude--history-from from)
       (tabulated-list-print)
       (pop-to-buffer-same-window (current-buffer))
+      (kdb-claude--history-fit (selected-window))
+      (goto-char (point-min))
+      (forward-line 1)                  ; the newest session, past the column names
       (kdb-claude--history-refresh))))
 
 (defun kdb-claude--history-refresh ()

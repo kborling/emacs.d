@@ -892,11 +892,37 @@ Not a stub: `tabulated-list-get-id' is inlined in compiled code."
         (should (equal (mapcar (lambda (e) (aref (cadr e) 1)) (kdb-claude--history-entries))
                        '("Login bug")))
         (goto-char (point-min))
+        (forward-line 1)                                  ; past the column names
         (should (equal (tabulated-list-get-id) hit))
         (kdb-claude-history-open)
         (should (equal (buffer-file-name) hit))
         (should (looking-at "Redirect loop"))
         (kill-buffer)))
+    (delete-directory archive t)))
+
+;; The columns fill the window: title and last asked share what the others leave.
+(ert-deftest history-columns-fill-the-window ()
+  (dolist (width '(120 160 240))
+    (let* ((cols (kdb-claude--history-columns width))
+           (fixed (seq-reduce #'+ (mapcar (lambda (c) (nth 1 c)) cols) 0)))
+      ;; Every column but the last (Branch, the rest of the line) with a space after it.
+      (should (= (+ fixed (1- (length cols)) 20) width))
+      (should (< (nth 1 (aref cols 1)) (nth 1 (aref cols 2))))))
+  ;; Too narrow: the text columns keep a usable width.
+  (should (>= (+ (nth 1 (aref (kdb-claude--history-columns 40) 1))
+                 (nth 1 (aref (kdb-claude--history-columns 40) 2)))
+              60))
+  ;; The column names head the list; the keys stay in the header line.
+  (let ((archive (file-name-as-directory (make-temp-file "archive" t))))
+    (cl-letf (((symbol-function 'kdb-claude--ensure-archive) (lambda () archive))
+              ((symbol-function 'kdb-claude--live-sessions) #'ignore))
+      (with-temp-buffer
+        (kdb-claude-history-mode)
+        (set-window-buffer (selected-window) (current-buffer))
+        (kdb-claude--history-fit (selected-window))
+        (goto-char (point-min))
+        (should (looking-at-p ".*Title.*Last asked.*When.*Project.*Branch"))
+        (should (string-match-p "open" (format "%s" header-line-format)))))
     (delete-directory archive t)))
 
 ;;; claude-sync-test.el ends here
