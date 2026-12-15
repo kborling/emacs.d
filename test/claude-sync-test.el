@@ -277,8 +277,8 @@ under a path limit that makes LONG's transcripts too long to open."
       (should (equal (kdb-claude--org-keyword org "PROJECT") "example-repo"))
       (should (equal (kdb-claude-sync-code-sessions) "Synced 0 Claude Code sessions"))
       (let ((entry (car (kdb-claude--history-entries))))
-        (should (equal (aref (cadr entry) 3) "example-repo"))
-        (should (equal (aref (cadr entry) 5) "Fix login redirect loop"))))
+        (should (equal (aref (cadr entry) 4) "example-repo"))
+        (should (equal (aref (cadr entry) 1) "Fix login redirect loop"))))
     (delete-directory root t)))
 
 (ert-deftest convert-killed-mid-write-keeps-old-org ()
@@ -366,10 +366,12 @@ Not a stub: `tabulated-list-get-id' is inlined in compiled code."
                (lambda (tab buf) (and (equal (alist-get 'name tab) "api work") (eq buf elsewhere)))))
       (let ((tab-bar-mode t) (kdb-claude--history-filter nil))
         (should (seq-set-equal-p
-                 (mapcar (lambda (e) (list (aref (cadr e) 0) (aref (cadr e) 4) (aref (cadr e) 5)))
+                 (mapcar (lambda (e) (list (aref (cadr e) 0) (aref (cadr e) 5) (aref (cadr e) 1)))
                          (kdb-claude--history-entries))
-                 '(("● here" "main" "a") ("● api work" "⑂ feature" "b")
-                   ("● no tab" "main" "c") ("" "" "d"))))
+                 '(("●" "main" "a") ("●" "⑂ feature" "b") ("●" "main" "c") ("" "" "d"))))
+        ;; Which tab, under the list.
+        (should (equal (mapcar #'kdb-claude--session-place (list shown elsewhere hidden))
+                       '("● here" "● api work" "● no tab")))
         ;; The session the history opened over is still here, under it.
         (let ((kdb-claude--history-from hidden))
           (should (equal (kdb-claude--session-place hidden) "● here")))))
@@ -399,14 +401,15 @@ Not a stub: `tabulated-list-get-id' is inlined in compiled code."
     (cl-letf (((symbol-function 'kdb-claude--ensure-archive) (lambda () archive))
               ((symbol-function 'kdb-claude--live-sessions) #'ignore))
       (let ((kdb-claude--history-filter nil)
-            (rows (lambda () (mapcar (lambda (e) (list (aref (cadr e) 2) (aref (cadr e) 3) (aref (cadr e) 5)))
+            (rows (lambda () (mapcar (lambda (e) (list (kdb-claude--history-source (car e) (kdb-claude--org-header (car e)))
+                                                       (aref (cadr e) 4) (aref (cadr e) 1)))
                                      (kdb-claude--history-entries)))))
         (should (seq-set-equal-p (funcall rows)
                                  '(("terminal" "app" "In the terminal") ("emacs" "app" "In Emacs")
                                    ("sdk" "app" "A script")
                                    ("desktop" "app" "In Desktop") ("future-client" "app" "Something new")
                                    ("chat" "" "A chat"))))
-        ;; / narrows by source too.
+        ;; / narrows by source too, though it's no column.
         (let ((kdb-claude--history-filter "chat"))
           (should (equal (funcall rows) '(("chat" "" "A chat")))))
         (let ((kdb-claude--history-filter "desktop"))
@@ -845,5 +848,55 @@ Not a stub: `tabulated-list-get-id' is inlined in compiled code."
             (should (equal (funcall head b) before))
             (should-not (file-exists-p (expand-file-name ".git/MERGE_HEAD" b)))))
       (delete-directory root t))))
+
+;; Sessions in one project told apart by the last thing asked that says something.
+(ert-deftest history-shows-the-last-prompt-that-says-something ()
+  (let ((f (make-temp-file "session" nil ".org"
+                           (concat "#+TITLE: t\n\n"
+                                   "* You\n\nWhy does the login page\nredirect forever?\n\n"
+                                   "* Claude\n\nFixed.\n\n"
+                                   "* You\n\n<task-notification>done</task-notification>\n\n"
+                                   "* You\n\n[Message from Claude session x] all green\n\n"
+                                   "* You\n\nyes, push it\n\n* Claude\n\nPushed.\n")))
+        (none (make-temp-file "session" nil ".org" "#+TITLE: t\n\n* You\n\nok\n")))
+    (should (equal (kdb-claude--last-prompt f) "Why does the login page redirect forever?"))
+    (should-not (kdb-claude--last-prompt none))
+    (mapc #'delete-file (list f none))))
+
+(ert-deftest history-when-is-short-and-sorts-by-the-full-time ()
+  (let* ((year (format-time-string "%Y"))
+         (now (kdb-claude--history-when (concat year "-03-05 09:07")))
+         (old (kdb-claude--history-when "2019-12-31 23:59")))
+    (should (equal now "Mar 05 09:07"))
+    (should (equal old "2019-12-31"))
+    (should (kdb-claude--history-sort-when (list 'a (vector "" "" "" old)) (list 'b (vector "" "" "" now))))
+    (should-not (kdb-claude--history-sort-when (list 'b (vector "" "" "" now)) (list 'a (vector "" "" "" old))))))
+
+;; s narrows the list to the sessions mentioning something, by title; RET
+;; opens one at the first mention.
+(ert-deftest history-search-narrows-to-sessions-and-opens-at-the-mention ()
+  (let* ((archive (file-name-as-directory (make-temp-file "archive" t)))
+         (write (lambda (name title text)
+                  (let ((f (expand-file-name (concat "code-sessions/-p/" name ".org") archive)))
+                    (make-directory (file-name-directory f) t)
+                    (with-temp-file f (insert "#+TITLE: " title "\n\n* You\n\n" text "\n"))
+                    f)))
+         (hit (funcall write "a" "Login bug" "the Redirect loop again, on login"))
+         (_miss (funcall write "b" "Styling" "make the header blue please")))
+    (cl-letf (((symbol-function 'kdb-claude--ensure-archive) (lambda () archive))
+              ((symbol-function 'kdb-claude--live-sessions) #'ignore)
+              ((symbol-function 'kdb-claude--read) (lambda (&rest _) "redirect loop")))
+      (with-temp-buffer
+        (kdb-claude-history-mode)
+        (call-interactively #'kdb-claude-history-search)
+        (should (equal (mapcar (lambda (e) (aref (cadr e) 1)) (kdb-claude--history-entries))
+                       '("Login bug")))
+        (goto-char (point-min))
+        (should (equal (tabulated-list-get-id) hit))
+        (kdb-claude-history-open)
+        (should (equal (buffer-file-name) hit))
+        (should (looking-at "Redirect loop"))
+        (kill-buffer)))
+    (delete-directory archive t)))
 
 ;;; claude-sync-test.el ends here

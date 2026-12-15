@@ -496,7 +496,11 @@ as a directory name."
 ;;; ============================================================
 
 (defvar-local kdb-claude--history-filter nil
-  "Regexp the history list is narrowed to, matched against project and title.")
+  "Regexp the history list is narrowed to: title, last prompt, project,
+branch or source.")
+
+(defvar-local kdb-claude--history-search nil
+  "(QUERY . FILES): the list narrowed to the sessions whose text has QUERY.")
 
 (declare-function agent-shell-buffers "agent-shell")
 (declare-function agent-shell-session-id "agent-shell")
@@ -570,31 +574,80 @@ directory, so a refresh asks the disk once for each."
   (directory-files-recursively (kdb-claude--ensure-archive) "\\.org\\'" nil
                                (lambda (dir) (not (equal (file-name-nondirectory dir) ".git")))))
 
+(defun kdb-claude--last-prompt (file)
+  "The last thing you asked in archived FILE that says something, or nil.
+Not a short reply (\"yes\", \"push it\"), nor a message Emacs or Claude
+sent in your name (<task-notification>, [Message from ...]).  Reads the
+end of the file, all of it only when that has none."
+  (let ((size (file-attribute-size (file-attributes file))))
+    (catch 'found
+      (dolist (tail (list 32768 size))
+        (with-temp-buffer
+          (insert-file-contents file nil (max 0 (- size tail)) size)
+          (goto-char (point-max))
+          (while (re-search-backward "^\\* You\n\n" nil t)
+            (let* ((start (match-end 0))
+                   (text (string-trim
+                          (replace-regexp-in-string
+                           "[ \t\n]+" " "
+                           (buffer-substring-no-properties
+                            start (save-excursion
+                                    (goto-char start)
+                                    (if (re-search-forward "^\\* \\(?:You\\|Claude\\)\n" nil t)
+                                        (match-beginning 0)
+                                      (point-max))))))))
+              (unless (or (< (length text) 20) (string-match-p "\\`[<[]" text))
+                (throw 'found text)))))
+        (when (>= tail size) (throw 'found nil))))))
+
+(defun kdb-claude--history-when (time)
+  "TIME (\"2026-12-14 21:21\") as the history shows it: \"Dec 14 21:21\" this
+year, else the date.  The full time stays on it, for sorting."
+  (propertize
+   (cond ((not (string-match "\\`\\([0-9]\\{4\\}\\)-\\([0-9]\\{2\\}\\)-\\([0-9]\\{2\\}\\) \\(.*\\)" time))
+          time)
+         ((equal (match-string 1 time) (format-time-string "%Y"))
+          (format "%s %s %s"
+                  (aref ["Jan" "Feb" "Mar" "Apr" "May" "Jun" "Jul" "Aug" "Sep" "Oct" "Nov" "Dec"]
+                        (1- (string-to-number (match-string 2 time))))
+                  (match-string 3 time) (match-string 4 time)))
+         (t (substring time 0 10)))
+   'kdb-claude-time time))
+
+(defun kdb-claude--history-sort-when (a b)
+  "Non-nil if history entry A was active before B."
+  (string< (get-text-property 0 'kdb-claude-time (aref (cadr a) 3))
+           (get-text-property 0 'kdb-claude-time (aref (cadr b) 3))))
+
 (defun kdb-claude--history-entries ()
   "Return `tabulated-list-entries' for every archived session."
   (let ((live (kdb-claude--live-sessions))
-        (worktrees (make-hash-table :test #'equal)))
-    (seq-filter
-     (lambda (e)
-       (or (null kdb-claude--history-filter)
-           (string-match-p kdb-claude--history-filter
-                           (mapconcat #'identity (seq-subseq (cadr e) 2) " "))))
-     (mapcar
-      (lambda (f)
-        (let* ((h (kdb-claude--org-header f))
-               (cwd (cdr (assoc "CWD" h))))
-          (list f (vector (if-let* ((buf (cdr (assoc (file-name-base f) live))))
-                              (kdb-claude--session-place buf)
-                            "")
-                          (or (cdr (assoc "UPDATED" h)) (cdr (assoc "DATE" h)) "")
-                          (kdb-claude--history-source f h)
-                          (cond ((let ((p (cdr (assoc "PROJECT" h))))
-                                   (and p (not (string-empty-p p)) p)))
-                                (cwd (file-name-nondirectory (directory-file-name cwd)))
-                                (t ""))
-                          (kdb-claude--history-branch h worktrees)
-                          (or (cdr (assoc "TITLE" h)) (file-name-base f))))))
-      (kdb-claude--archived-orgs)))))
+        (worktrees (make-hash-table :test #'equal))
+        (found (cdr kdb-claude--history-search)))
+    (delq nil
+          (mapcar
+           (lambda (f)
+             (when (or (null kdb-claude--history-search) (member f found))
+               (let* ((h (kdb-claude--org-header f))
+                      (cwd (cdr (assoc "CWD" h)))
+                      (title (or (cdr (assoc "TITLE" h)) (file-name-base f)))
+                      (asked (or (kdb-claude--last-prompt f) ""))
+                      (project (cond ((let ((p (cdr (assoc "PROJECT" h))))
+                                        (and p (not (string-empty-p p)) p)))
+                                     (cwd (file-name-nondirectory (directory-file-name cwd)))
+                                     (t "")))
+                      (branch (kdb-claude--history-branch h worktrees)))
+                 (when (or (null kdb-claude--history-filter)
+                           (string-match-p kdb-claude--history-filter
+                                           (string-join (list title asked project branch
+                                                              (kdb-claude--history-source f h))
+                                                        " ")))
+                   (list f (vector (if (assoc (file-name-base f) live) "●" "")
+                                   title asked
+                                   (kdb-claude--history-when
+                                    (or (cdr (assoc "UPDATED" h)) (cdr (assoc "DATE" h)) ""))
+                                   project branch))))))
+           (kdb-claude--archived-orgs)))))
 
 (defun kdb-claude--last-message (file)
   "The last message in archived FILE as \"WHO: text\" on one line, or nil.
@@ -614,13 +667,18 @@ Reads only the end of the file, unless the last message is longer."
                       140 nil nil "…")))))))))
 
 (defun kdb-claude--history-preview (&rest _)
-  "Eldoc for the session at point: how it ended, size, branch, directory."
+  "Eldoc for the session at point: where it's open, how it ended, size,
+branch, where it came from, directory."
   (when-let* ((file (tabulated-list-get-id)))
-    (let ((h (kdb-claude--org-header file)))
+    (let ((h (kdb-claude--org-header file))
+          (buf (cdr (assoc (file-name-base file) (kdb-claude--live-sessions)))))
       (string-join
-       (delq nil (list (kdb-claude--last-message file)
+       (delq nil (list (and buf (kdb-claude--session-place buf))
+                       (kdb-claude--last-message file)
                        (when-let* ((n (cdr (assoc "MESSAGES" h)))) (concat n " messages"))
                        (cdr (assoc "BRANCH" h))
+                       (let ((source (kdb-claude--history-source file h)))
+                         (unless (string-empty-p source) source))
                        (when-let* ((cwd (cdr (assoc "CWD" h)))) (abbreviate-file-name cwd))))
        "  ·  "))))
 
@@ -632,30 +690,32 @@ Reads only the end of the file, unless the last message is longer."
     (define-key map (kbd "w") #'kdb-claude-history-copy-id)
     (define-key map (kbd "D") #'kdb-claude-history-open-in-desktop)
     (define-key map (kbd "/") #'kdb-claude-history-filter)
-    (define-key map (kbd "s") #'kdb-claude-search)
+    (define-key map (kbd "s") #'kdb-claude-history-search)
     (define-key map (kbd "A") #'kdb-claude-ask-archive)
     map)
   "Keymap for `kdb-claude-history-mode'.")
 
 (define-derived-mode kdb-claude-history-mode tabulated-list-mode "Claude-History"
-  "Past Claude sessions, newest first.
-Tab says where an open one is: here (this tab), the tab showing it, or
-no tab.  Branch is the git branch it ran on, ⑂ when in a worktree.
-Source says where each happened: emacs, terminal, desktop, claude -p,
-sdk (other programs on Claude's SDK), or chat (imported claude.ai/Desktop
-chats); / filters on it too.  Moving
-onto a session shows its last message, size, branch and directory.
+  "Past Claude sessions, newest first, most telling columns first.
+● marks an open one.  Last asked is your last prompt that says something,
+which tells apart sessions in one project.  Branch is the git branch it
+ran on, ⑂ when in a worktree.  Moving onto a session shows the tab it's
+open in, its last message, size, where it came from (emacs, terminal,
+desktop, claude -p, sdk, or chat for imported claude.ai/Desktop chats)
+and its directory.  / narrows by any of those words; s to the sessions
+that mention something, and RET opens one at the first mention.
 \\{kdb-claude-history-mode-map}"
-  (setq tabulated-list-format [("Tab" 14 t) ("Last active" 16 t) ("Source" 9 t)
-                                ("Project" 16 t) ("Branch" 20 t) ("Title" 0 t)]
-        tabulated-list-sort-key '("Last active" . t)
+  (setq tabulated-list-format [("" 2 t) ("Title" 40 t) ("Last asked" 52 t)
+                                ("When" 12 kdb-claude--history-sort-when)
+                                ("Project" 16 t) ("Branch" 0 t)]
+        tabulated-list-sort-key '("When" . t)
         tabulated-list-entries #'kdb-claude--history-entries)
   (setq-local eldoc-documentation-functions (list #'kdb-claude--history-preview))
   (eldoc-mode 1)
   (add-hook 'tabulated-list-revert-hook #'kdb-claude--history-refresh nil t)
   (setq-local header-line-format
               (substitute-command-keys
-               "\\<kdb-claude-history-mode-map>\\[kdb-claude-history-open] open  \\[kdb-claude-history-resume] resume  \\[kdb-claude-history-kill] kill  \\[kdb-claude-history-copy-id] copy id  \\[kdb-claude-history-open-in-desktop] desktop  \\[kdb-claude-history-filter] filter  \\[kdb-claude-search] search text  \\[kdb-claude-ask-archive] ask  \\[revert-buffer] refresh")))
+               "\\<kdb-claude-history-mode-map>\\[kdb-claude-history-open] open  \\[kdb-claude-history-resume] resume  \\[kdb-claude-history-kill] kill  \\[kdb-claude-history-copy-id] copy id  \\[kdb-claude-history-open-in-desktop] desktop  \\[kdb-claude-history-filter] filter  \\[kdb-claude-history-search] sessions mentioning  \\[kdb-claude-ask-archive] ask  \\[revert-buffer] refresh")))
 
 ;;;###autoload
 (defun kdb-claude-history ()
@@ -679,16 +739,45 @@ Shows the archive as it is, then redraws once a background sync is done."
          (with-current-buffer buf (tabulated-list-print t)))))))
 
 (defun kdb-claude-history-filter (regexp)
-  "Narrow the history to sessions whose source, project or title match REGEXP.
-Empty input shows everything."
-  (interactive (list (kdb-claude--read "Filter (source/project/title, empty = all): ")))
+  "Narrow the history to sessions whose title, last prompt, project, branch
+or source match REGEXP.  Empty input shows everything."
+  (interactive (list (kdb-claude--read "Filter (title, last asked, project, branch, source; empty = all): ")))
   (setq kdb-claude--history-filter (unless (string-empty-p regexp) regexp))
   (tabulated-list-print))
 
+(defun kdb-claude--sessions-mentioning (query)
+  "The archived sessions whose text has QUERY, any case."
+  (let ((case-fold-search t))
+    (seq-filter (lambda (file)
+                  (with-temp-buffer
+                    (insert-file-contents file)
+                    (search-forward query nil t)))
+                (kdb-claude--archived-orgs))))
+
+(defun kdb-claude-history-search (query)
+  "Narrow the history to the sessions that mention QUERY, any case.
+Their titles show, not their ids; RET opens one at the first mention.
+Empty input shows everything again."
+  (interactive (list (kdb-claude--read "Sessions mentioning (empty = all): ")))
+  (setq kdb-claude--history-search
+        (unless (string-empty-p query) (cons query (kdb-claude--sessions-mentioning query))))
+  (tabulated-list-print)
+  (when kdb-claude--history-search
+    (message "%d sessions mention \"%s\"; s and nothing shows all"
+             (length (cdr kdb-claude--history-search)) query)))
+
 (defun kdb-claude-history-open ()
-  "View the session at point."
+  "View the session at point, at the first mention of a search (\\[kdb-claude-history-search])."
   (interactive)
-  (view-file (or (tabulated-list-get-id) (user-error "No session here"))))
+  (let ((query (car kdb-claude--history-search)))
+    (view-file (or (tabulated-list-get-id) (user-error "No session here")))
+    (when query
+      (let ((case-fold-search t))
+        (goto-char (point-min))
+        (when (search-forward query nil t)
+          (goto-char (match-beginning 0))
+          (recenter)))
+      (highlight-phrase (regexp-quote query)))))
 
 (defun kdb-claude-history-resume ()
   "Continue the session at point, switching to it if it is already open."
