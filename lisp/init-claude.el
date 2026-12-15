@@ -12,6 +12,7 @@
 
 (require 'json)
 (require 'cl-lib)
+(require 'ring)
 (declare-function org-escape-code-in-string "org-src")
 
 (defcustom kdb-claude-archive-dir "~/.claude-archive"
@@ -1015,20 +1016,88 @@ Id-like keys are skipped."
            (error "git commit failed in %s" default-directory)))
       (s (error "git diff failed (%s) in %s" s default-directory)))))
 
-(defun kdb-claude--push-archive ()
-  "Push the archive in the background if it has a remote."
-  (let ((default-directory (kdb-claude--ensure-archive)))
-    (if (not (kdb-claude--git-remote default-directory))
-        (message "Claude archive committed (no remote; add one with C-c l !)")
-      (message "Claude archive committed; pushing...")
-      (make-process
-       :name "claude-archive-push" :buffer "*claude-archive-push*"
-       :command '("git" "push" "-u" "origin" "HEAD")
-       :sentinel (lambda (p _)
-                   (unless (process-live-p p)
-                     (message "Claude archive push %s"
-                              (if (zerop (process-exit-status p)) "done"
-                                "FAILED, see *claude-archive-push*"))))))))
+(defun kdb-claude--archive-git (dir args then)
+  "Run git ARGS in DIR in the background, then call THEN with t if it succeeded."
+  (let ((default-directory dir))
+    (make-process
+     :name "claude-archive-git" :buffer "*claude-archive-push*" :noquery t
+     :command (cons "git" args)
+     :sentinel (lambda (p _)
+                 (unless (process-live-p p)
+                   (funcall then (zerop (process-exit-status p))))))))
+
+(defun kdb-claude--merge-rings (a b)
+  "A ring of A's elements, then B's that A lacks, newest first.
+As big as the bigger of the two."
+  (let* ((rings (seq-filter #'ring-p (list a b)))
+         (size (apply #'max 1 (mapcar #'ring-size rings)))
+         (ring (make-ring size)))
+    (dolist (item (reverse (seq-take (delete-dups (mapcan #'ring-elements rings)) size)) ring)
+      (ring-insert ring item))))
+
+(defun kdb-claude--resolve-archive-merge (dir)
+  "Finish a merge in DIR whose only conflicts are agent-shell prompt histories.
+Each becomes both machines' prompts, this one's first.  Non-nil if it committed."
+  (let* ((default-directory dir)
+         (conflicts (ignore-errors (process-lines "git" "diff" "--name-only" "--diff-filter=U"))))
+    (when (and conflicts
+               (seq-every-p (lambda (f) (string-suffix-p "/history" f)) conflicts))
+      (dolist (file conflicts)
+        (cl-flet ((side (n) (with-temp-buffer
+                              (let ((coding-system-for-read 'utf-8))
+                                (call-process "git" nil t nil "show" (format ":%d:%s" n file)))
+                              (goto-char (point-min))
+                              (ignore-errors (read (current-buffer))))))
+          (let ((print-length nil) (print-level nil) (coding-system-for-write 'utf-8))
+            (with-temp-file (expand-file-name file dir)
+              (insert (prin1-to-string (kdb-claude--merge-rings (side 2) (side 3))))))
+          (call-process "git" nil nil nil "add" "--" file)))
+      (eql 0 (call-process "git" nil nil nil "commit" "-q" "--no-edit")))))
+
+(defun kdb-claude--push-archive (&optional done)
+  "Bring in what other machines pushed, then push, all in the background.
+Their commits are merged in: sessions are a file each, the list of Emacs
+sessions merges line by line, and prompt histories are combined.  Any
+other conflict stops it with the archive as it was, nothing pushed.
+Then call DONE, if given, with t if it pushed."
+  (let* ((dir (kdb-claude--ensure-archive))
+         (finish (lambda (ok what)
+                   (message "Claude archive %s%s" what (if ok "" "; see *claude-archive-push*"))
+                   (when done (funcall done ok))))
+         (push (lambda ()
+                 (kdb-claude--archive-git dir '("push" "-q" "-u" "origin" "HEAD")
+                                          (lambda (ok) (funcall finish ok (if ok "pulled and pushed" "push FAILED")))))))
+    (if (not (kdb-claude--git-remote dir))
+        (progn (message "Claude archive committed (no remote; add one with C-c l !)")
+               (when done (funcall done nil)))
+      (kdb-claude--archive-union-sessions dir)
+      (message "Claude archive committed; pulling...")
+      (kdb-claude--archive-git
+       dir '("fetch" "-q" "origin")
+       (lambda (ok)
+         (let* ((default-directory dir)
+                (remote (and ok (concat "origin/" (car (process-lines "git" "rev-parse" "--abbrev-ref" "HEAD"))))))
+           (cond ((not ok) (funcall finish nil "pull FAILED, nothing pushed"))
+                 ;; Nothing there yet: the first push.
+                 ((not (eql 0 (call-process "git" nil nil nil "rev-parse" "-q" "--verify" remote)))
+                  (funcall push))
+                 (t (kdb-claude--archive-git
+                     dir (list "merge" "-q" "--no-edit" "--autostash" remote)
+                     (lambda (merged)
+                       (cond ((or merged (kdb-claude--resolve-archive-merge dir)) (funcall push))
+                             (t (let ((default-directory dir))
+                                  (call-process "git" nil nil nil "merge" "--abort"))
+                                (funcall finish nil "pull hit a conflict, nothing pushed")))))))))))))
+
+(defun kdb-claude--archive-union-sessions (dir)
+  "Have git merge DIR's list of Emacs sessions line by line, both machines' kept."
+  (let ((file (expand-file-name ".gitattributes" dir))
+        (line "agent-shell/emacs-sessions merge=union"))
+    (unless (and (file-exists-p file)
+                 (with-temp-buffer (insert-file-contents file) (search-forward line nil t)))
+      (with-temp-buffer
+        (insert line "\n")
+        (append-to-file (point-min) (point-max) file)))))
 
 ;;;###autoload
 (defun kdb-claude-search (query)
