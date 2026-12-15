@@ -171,6 +171,11 @@ paragraph for its direction, which is costly in long sessions."
 ;; cheaper per token than Opus 5.5 ($3/$15 vs $4/$20 per million, Dec 2026),
 ;; at high thinking.  Model first: the thinking levels on offer depend on it.
 ;; C-c C-v / C-c C-m change either per session.
+(defvar kdb-claude-antigravity-models nil
+  "Models Antigravity sessions have offered, as (ID . NAME), for C-c l G.
+agy names them only once a session runs; kept across restarts.")
+(with-eval-after-load 'savehist
+  (add-to-list 'savehist-additional-variables 'kdb-claude-antigravity-models))
 (with-eval-after-load 'agent-shell-antigravity
   (setq agent-shell-antigravity-default-config-options
         '(("model" . "gemini-4-neon")

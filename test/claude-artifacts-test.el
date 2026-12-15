@@ -1300,6 +1300,41 @@
     (should (equal (car shown) "Claude"))
     (should (string-prefix-p "needs you" (cadr shown)))))
 
+;; C-c l G asks for the folder and the model; agy's models come from open
+;; sessions and are remembered.  Another model goes without the thinking
+;; level configured for the default one.
+(ert-deftest antigravity-starts-in-a-folder-on-a-chosen-model ()
+  ;; Loaded now, or making the config loads it over the stubs below.
+  (require 'agent-shell)
+  (require 'agent-shell-antigravity)
+  (let* ((session (generate-new-buffer "Antigravity session"))
+         (kdb-claude-antigravity-models '(("old-model" . "Old")))
+         (agent-shell-antigravity-default-config-options
+          '(("model" . "gemini-4-neon") ("thought_level" . "high")))
+         started)
+    (unwind-protect
+        (cl-letf (((symbol-function 'agent-shell-buffers) (lambda () (list session)))
+                  ((symbol-function 'agent-shell--state)
+                   (lambda () '((:agent-config . ((:identifier . antigravity))))))
+                  ((symbol-function 'agent-shell--get-available-models)
+                   (lambda (_) '(((:model-id . "gemini-4-neon") (:name . "Gemini 4 Neon"))
+                                 ((:model-id . "gemini-4-flash") (:name . "Gemini 4 Flash")))))
+                  ((symbol-function 'executable-find) (lambda (&rest _) "/bin/agy"))
+                  ((symbol-function 'agent-shell--dwim)
+                   (lambda (&rest args)
+                     (setq started (list default-directory
+                                         (funcall (alist-get :default-config-options (plist-get args :config))))))))
+          (should (equal (kdb-claude--antigravity-models)
+                         '(("Gemini 4 Flash (gemini-4-flash)" . "gemini-4-flash")
+                           ("Gemini 4 Neon (gemini-4-neon)" . "gemini-4-neon")
+                           ("Old (old-model)" . "old-model"))))
+          (kdb-claude-antigravity temporary-file-directory "gemini-4-neon")
+          (should (equal started (list (file-name-as-directory temporary-file-directory)
+                                       '(("model" . "gemini-4-neon") ("thought_level" . "high")))))
+          (kdb-claude-antigravity temporary-file-directory "gemini-4-flash")
+          (should (equal (cadr started) '(("model" . "gemini-4-flash")))))
+      (kill-buffer session))))
+
 ;;; claude-artifacts-test.el ends here
 
 (ert-deftest paths-from-another-worktree-and-bare-folders-are-links ()

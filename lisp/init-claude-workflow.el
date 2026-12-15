@@ -3092,30 +3092,67 @@ session to stop."
 ;;; Antigravity: Google's agent (Gemini models) over ACP
 ;;; ============================================================
 
-(declare-function agent-shell-antigravity-start-agent "agent-shell-antigravity")
+(declare-function agent-shell-antigravity-make-agent-config "agent-shell-antigravity")
+(declare-function agent-shell--dwim "agent-shell")
+(declare-function agent-shell--get-available-models "agent-shell-config")
+(defvar agent-shell-antigravity-default-config-options)
+(defvar agent-shell-antigravity-acp-command)
+(defvar kdb-claude-antigravity-models)  ; init-claude-packages, kept across restarts
+
+(defun kdb-claude--antigravity-models ()
+  "The models to offer for Antigravity, as (LABEL . ID).
+agy names them only once a session runs, so those of the open sessions
+are remembered in `kdb-claude-antigravity-models'."
+  (dolist (buf (and (fboundp 'agent-shell-buffers) (agent-shell-buffers)))
+    (with-current-buffer buf
+      (when (eq (map-nested-elt (agent-shell--state) '(:agent-config :identifier)) 'antigravity)
+        (dolist (model (agent-shell--get-available-models (agent-shell--state)))
+          (setf (alist-get (map-elt model :model-id) kdb-claude-antigravity-models nil nil #'equal)
+                (map-elt model :name))))))
+  (mapcar (pcase-lambda (`(,id . ,name))
+            (cons (if (and name (not (equal name id))) (format "%s (%s)" name id) id) id))
+          kdb-claude-antigravity-models))
 
 ;;;###autoload
-(defun kdb-claude-antigravity (&optional dir)
-  "Start an Antigravity session (agy acp, Gemini models) in DIR.
-DIR is the project root; with a prefix argument, or outside a project,
-pick it.  The region, Dired files or this file become its first input,
-as for Claude.  In the session, C-c C-v picks the model and C-c C-m the
-mode (default / accept-edits / plan).  agy signs in with your Google
-account; if it says to log in, run: agy acp --login"
+(defun kdb-claude-antigravity (dir model)
+  "Start an Antigravity session (agy acp, Gemini models) in DIR on MODEL.
+Asks for the folder (the project root, or this folder, to start with) and
+the model (the configured one to start with; those agy has offered, or
+any id).  The thinking level configured goes with the configured model
+only: which levels there are depends on the model.  The region, Dired
+files or this file become its first input, as for Claude.  In the
+session, C-c C-v changes the model and C-c C-m the mode (default /
+accept-edits / plan).  agy signs in with your Google account; if it says
+to log in, run: agy acp --login"
   (interactive
-   (list (when (or current-prefix-arg (not (project-current)))
-           (kdb-claude-read-directory "Project: "))))
+   (progn
+     (require 'agent-shell-antigravity)
+     (let* ((dir (read-directory-name
+                  "Antigravity in: " (if (project-current) (project-root (project-current)) default-directory)
+                  nil t))
+            (default (alist-get "model" agent-shell-antigravity-default-config-options nil nil #'equal))
+            (models (kdb-claude--antigravity-models))
+            (label (car (rassoc default models)))
+            (picked (completing-read (format-prompt "Model" (or label default))
+                                     (mapcar #'car models) nil nil nil
+                                     'kdb-claude-antigravity-model-history (or label default))))
+       (list dir (or (cdr (assoc picked models)) picked)))))
   (require 'agent-shell-antigravity)
   (unless (executable-find (car agent-shell-antigravity-acp-command))
     (user-error "agy not found; install the Antigravity CLI (~/.gemini/bin/agy)"))
-  (let* ((dir (file-name-as-directory
-               (expand-file-name (or dir (if (project-current)
-                                             (project-root (project-current))
-                                           default-directory)))))
+  (let* ((dir (file-name-as-directory (expand-file-name dir)))
          (default-directory dir)
          (agent-shell-cwd-function (lambda () dir))
-         (agent-shell-context-sources kdb-claude--context-sources))
-    (agent-shell-antigravity-start-agent)))
+         (agent-shell-context-sources kdb-claude--context-sources)
+         (configured agent-shell-antigravity-default-config-options)
+         ;; Model first: the thinking levels on offer depend on it.
+         (options (cons (cons "model" model)
+                        (and (equal model (alist-get "model" configured nil nil #'equal))
+                             (seq-remove (lambda (o) (equal (car o) "model")) configured))))
+         (config (agent-shell-antigravity-make-agent-config)))
+    ;; Read once agy answers, after this has returned: so in the config.
+    (setf (alist-get :default-config-options config) (lambda () options))
+    (agent-shell--dwim :config config :new-shell t)))
 
 ;;; ============================================================
 ;;; Menu
@@ -3129,7 +3166,7 @@ account; if it says to log in, run: agy acp --login"
     ("z" "Throwaway (one-off question)" kdb-claude-scratch)
     ("t" "Schedule a session" kdb-claude-schedule)
     ("m" "New with another model" kdb-claude-start-model)
-    ("G" "New Antigravity (Gemini)" kdb-claude-antigravity)]
+    ("G" "New Antigravity (Gemini): folder, model…" kdb-claude-antigravity)]
    ["Send & review"
     ("s" "Region/files/note/this file → session" kdb-claude-send)
     ("v" "Review my changes" kdb-claude-review)
