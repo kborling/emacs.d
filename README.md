@@ -130,8 +130,7 @@ Small coding models via [Ollama](https://ollama.com), sized for a 4 GB GPU; noth
 | Key | Action |
 |-----|--------|
 | `C-x f` | Project find file (fd) |
-| `C-x g` | Deadgrep (project search) |
-| `M-s g` | Ripgrep, then narrow the matches as you type; `C-c C-o` puts them in a buffer where `e` edits in place |
+| `C-x g` | Project search: ripgrep, then narrow the matches as you type; `C-c C-o` puts them in a buffer where `e` edits in place |
 | `C-x C-r` | Recent files |
 | `C-x b` | Ibuffer |
 | `C-x C-b` | Switch to buffer |

@@ -909,7 +909,7 @@ be found until the first emacsclient frame opens."
   (interactive)
   (let* ((tools
           '(;; Core (required)
-            ("ripgrep (rg)" "rg" t "Grep, xref, deadgrep")
+            ("ripgrep (rg)" "rg" t "Project search (C-x g), xref")
             ("Git" "git" t "Version control")
             ("GCC" "gcc" nil "Compile treesit grammars")
             ("GnuPG (gpg)" "gpg" t "File encryption (.gpg)")
@@ -1235,19 +1235,12 @@ If point is at the end of the line, kill the whole line including the newline."
         grep-use-null-device nil))
 
 
-;; Deadgrep ================================================ ;;
+;; Ripgrep (C-x g) ========================================= ;;
 
-(use-package deadgrep
-  :ensure t
-  :commands deadgrep
-  :bind ("C-x g" . deadgrep)
-  :config
-  (setq deadgrep-extra-arguments '("--no-config" "--multiline")))
-
-;; Ripgrep (M-s g): rg once, then its matches narrowed in the minibuffer
-;; like any completion (orderless: file names and text alike).  RET jumps
-;; there (M-, back); C-c C-o puts the lines still shown in a *grep* buffer,
-;; where e edits them in place and C-c C-c saves.  Beside deadgrep for now.
+;; rg once, then its matches narrowed in the minibuffer like any completion
+;; (orderless: file names and text alike), one a line.  RET jumps there
+;; (M-, back); C-c C-o puts the lines still shown in a *grep* buffer, where
+;; e edits them in place and C-c C-c saves.
 
 (defvar kdb-rg-limit 5000
   "Most matches `kdb-rg' offers; past it they're cut, and it says so.")
@@ -1367,7 +1360,7 @@ RET goes to one (M-, comes back); C-c C-o puts those still shown in a
         nil t))
      root)))
 
-(keymap-global-set "M-s g" #'kdb-rg)
+(keymap-global-set "C-x g" #'kdb-rg)
 
 
 ;; Xref ==================================================== ;;

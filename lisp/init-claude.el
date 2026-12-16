@@ -1254,12 +1254,12 @@ Then call DONE, if given, with t if it pushed."
 
 ;;;###autoload
 (defun kdb-claude-search (query)
-  "Search all Claude archives for QUERY."
+  "Search all Claude archives for QUERY, as C-x g (`kdb-rg') does a project."
   (interactive (list (kdb-claude--read "Search Claude sessions: ")))
   (kdb-claude-sync-code-sessions-async)
   (let ((dir (kdb-claude--ensure-archive)))
-    (if (fboundp 'deadgrep)
-        (deadgrep query dir)
+    (if (fboundp 'kdb-rg)
+        (kdb-rg query dir)
       (grep (format "rg --no-heading --line-number %s %s"
                     (shell-quote-argument query)
                     (shell-quote-argument dir))))))

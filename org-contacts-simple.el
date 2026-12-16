@@ -443,8 +443,8 @@ Gathers wins, issues, feedback, goals, and follow-ups from the current FY."
 (defun kdb/search-all ()
   "Search contacts, notes, and people files."
   (interactive)
-  (if (fboundp 'deadgrep)
-      (deadgrep (read-string "Search all: ") "~/.org")
+  (if (fboundp 'kdb-rg)
+      (kdb-rg (read-string "Search all: ") "~/.org")
     (call-interactively 'kdb/search-contacts)))
 
 ;;; ============================================================

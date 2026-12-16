@@ -1059,7 +1059,7 @@
       (should (= (cdr (nth 4 (car (kdb-neomacs--scale-scroll (list (funcall wheel 400.0)))))) 90.0))
       (should (= (cdr (nth 4 (car (kdb-neomacs--scale-scroll (list (funcall wheel -400.0)))))) -90.0)))))
 
-;; M-s g: rg once, matches narrowed in the minibuffer; RET jumps; the shown
+;; C-x g: rg once, matches narrowed in the minibuffer; RET jumps; the shown
 ;; ones go to a *grep* buffer that edits them in place.
 (ert-deftest rg-finds-jumps-and-edits-in-place ()
   (skip-unless (executable-find "rg"))
@@ -1104,7 +1104,7 @@
       (when (get-buffer "*kdb-rg*") (kill-buffer "*kdb-rg*"))
       (delete-directory root t))))
 
-;; M-s g lists its matches one a line; other prompts stay as they were.
+;; C-x g lists its matches one a line; other prompts stay as they were.
 (ert-deftest rg-matches-are-listed-vertically-there-only ()
   (require 'icomplete)
   (let ((icomplete-vertical-mode nil) seen visited)
