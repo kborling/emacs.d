@@ -1244,6 +1244,123 @@ If point is at the end of the line, kill the whole line including the newline."
   :config
   (setq deadgrep-extra-arguments '("--no-config" "--multiline")))
 
+;; Ripgrep (M-s g): rg once, then its matches narrowed in the minibuffer
+;; like any completion (orderless: file names and text alike).  RET jumps
+;; there (M-, back); C-c C-o puts the lines still shown in a *grep* buffer,
+;; where e edits them in place and C-c C-c saves.  Beside deadgrep for now.
+
+(defvar kdb-rg-limit 5000
+  "Most matches `kdb-rg' offers; past it they're cut, and it says so.")
+
+(defvar kdb-rg-history nil)
+
+(defvar kdb-rg--search nil
+  "(PATTERN . ROOT) of the `kdb-rg' search being narrowed.")
+
+(defun kdb-rg--matches (pattern root)
+  "PATTERN's matches under ROOT, as \"FILE:LINE:COLUMN:TEXT\" lines.
+Returns (LINES . TOTAL): at most `kdb-rg-limit' lines, of TOTAL."
+  (with-temp-buffer
+    (let* ((default-directory root)
+           (coding-system-for-read 'utf-8)
+           ;; Errors (a bad pattern) on stderr, not among the matches.
+           (status (call-process (or (executable-find "rg") (user-error "rg not found: install ripgrep"))
+                                 nil '(t nil) nil
+                                 "--no-config" "--no-heading" "--line-number" "--column"
+                                 "--smart-case" "--no-messages" "--path-separator" "/"
+                                 "--max-columns" "300" "--max-columns-preview"
+                                 ;; A path: with none, rg reads stdin when it isn't a terminal.
+                                 "-e" pattern ".")))
+      (unless (memq status '(0 1))
+        (user-error "rg couldn't search for %s (a bad pattern?)" pattern))
+      (let ((lines (mapcar (lambda (l) (string-remove-prefix "./" l))
+                           (split-string (buffer-string) "\n" t))))
+        (cons (take kdb-rg-limit lines) (length lines))))))
+
+(defun kdb-rg--visit (line root)
+  "Go to the match LINE (FILE:LINE:COLUMN:TEXT) under ROOT; M-, comes back."
+  (when (string-match "\\`\\(.+?\\):\\([0-9]+\\):\\([0-9]+\\):" line)
+    (let ((col (string-to-number (match-string 3 line)))
+          (row (string-to-number (match-string 2 line))))
+      (require 'xref)
+      (xref-push-marker-stack)
+      (find-file (expand-file-name (match-string 1 line) root))
+      (goto-char (point-min))
+      (forward-line (1- row))
+      (forward-char (min (1- col) (- (line-end-position) (point))))
+      (pulse-momentary-highlight-one-line))))
+
+(defun kdb-rg--shown ()
+  "The matches the minibuffer shows now, as narrowed."
+  (let* ((input (minibuffer-contents))
+         (all (completion-all-completions input minibuffer-completion-table
+                                          minibuffer-completion-predicate (length input))))
+    (when-let* ((last (last all))) (setcdr last nil))   ; drop the base size
+    all))
+
+(defun kdb-rg-export ()
+  "Put the matches shown now in a *grep* buffer: e edits them, C-c C-c saves."
+  (interactive)
+  (let ((lines (kdb-rg--shown))
+        (search kdb-rg--search))
+    (run-at-time 0 nil #'kdb-rg--grep-buffer lines (car search) (cdr search))
+    (abort-recursive-edit)))
+
+(defun kdb-rg--grep-buffer (lines pattern root)
+  "Show match LINES of PATTERN under ROOT in a `grep-mode' buffer."
+  (with-current-buffer (get-buffer-create "*kdb-rg*")
+    (let ((inhibit-read-only t))
+      (erase-buffer)
+      (setq default-directory root)
+      (insert (format "rg %s in %s: %d lines\n\n" pattern (abbreviate-file-name root) (length lines)))
+      (dolist (line lines)
+        ;; FILE:LINE:TEXT, as grep writes it, for grep-mode and its editing.
+        (insert (replace-regexp-in-string "\\`\\(.+?:[0-9]+\\):[0-9]+:" "\\1:" line t) "\n")))
+    (grep-mode)
+    ;; Parsed whole now, not as it's shown: e edits only the lines parsed.
+    (compilation--ensure-parse (point-max))
+    (goto-char (point-min))
+    (pop-to-buffer (current-buffer))))
+
+(defvar-keymap kdb-rg-minibuffer-map
+  "C-c C-o" #'kdb-rg-export)
+
+(defun kdb-rg (pattern &optional dir)
+  "Search the project for PATTERN with ripgrep, then narrow the matches.
+DIR, with a prefix argument, is a folder you pick.  The matches are
+offered as FILE:LINE:COLUMN:TEXT: words narrow them by file or text.
+RET goes to one (M-, comes back); C-c C-o puts those still shown in a
+*grep* buffer, where e edits them in place and C-c C-c saves."
+  (interactive
+   (let* ((default (if (use-region-p)
+                       (car (split-string (buffer-substring-no-properties (region-beginning) (region-end)) "\n"))
+                     (thing-at-point 'symbol t)))
+          (input (read-string (format-prompt "Ripgrep" default) nil 'kdb-rg-history default)))
+     (list input (and current-prefix-arg (read-directory-name "Ripgrep in: ")))))
+  (when (string-empty-p pattern) (user-error "Nothing to search for"))
+  (let* ((root (file-name-as-directory
+                (expand-file-name (or dir (if-let* ((p (project-current))) (project-root p) default-directory)))))
+         (found (progn (message "Searching %s..." (abbreviate-file-name root))
+                       (kdb-rg--matches pattern root)))
+         (lines (car found))
+         (kdb-rg--search (cons pattern root)))
+    (unless lines (user-error "No matches for %s in %s" pattern (abbreviate-file-name root)))
+    (kdb-rg--visit
+     (minibuffer-with-setup-hook
+         (:append (lambda () (use-local-map (make-composed-keymap kdb-rg-minibuffer-map (current-local-map)))))
+       (completing-read
+        (format "%s (%d%s, C-c C-o to a buffer): " pattern (length lines)
+                (if (> (cdr found) (length lines)) (format " of %d" (cdr found)) ""))
+        (lambda (string pred action)
+          (if (eq action 'metadata)
+              '(metadata (category . kdb-rg) (display-sort-function . identity)
+                         (cycle-sort-function . identity))
+            (complete-with-action action lines string pred)))
+        nil t))
+     root)))
+
+(keymap-global-set "M-s g" #'kdb-rg)
+
 
 ;; Xref ==================================================== ;;
 

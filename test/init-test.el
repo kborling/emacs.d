@@ -1059,6 +1059,51 @@
       (should (= (cdr (nth 4 (car (kdb-neomacs--scale-scroll (list (funcall wheel 400.0)))))) 90.0))
       (should (= (cdr (nth 4 (car (kdb-neomacs--scale-scroll (list (funcall wheel -400.0)))))) -90.0)))))
 
+;; M-s g: rg once, matches narrowed in the minibuffer; RET jumps; the shown
+;; ones go to a *grep* buffer that edits them in place.
+(ert-deftest rg-finds-jumps-and-edits-in-place ()
+  (skip-unless (executable-find "rg"))
+  (let* ((root (file-name-as-directory (make-temp-file "rg" t)))
+         (a (expand-file-name "src/a.el" root))
+         (b (expand-file-name "b.txt" root)))
+    (unwind-protect
+        (progn
+          (make-directory (file-name-directory a) t)
+          (with-temp-file a (insert "(defun alpha ()\n  'needle)\n"))
+          (with-temp-file b (insert "needle in b\nnothing\n"))
+          (let ((found (kdb-rg--matches "needle" root)))
+            (should (= (cdr found) 2))
+            (should (member "src/a.el:2:4:  'needle)" (car found)))
+            (should (member "b.txt:1:1:needle in b" (car found))))
+          (let ((kdb-rg-limit 1))                               ; cut, and says of how many
+            (should (equal (mapcar #'length (list (car (kdb-rg--matches "needle" root)))) '(1)))
+            (should (= (cdr (kdb-rg--matches "needle" root)) 2)))
+          (should-error (kdb-rg--matches "(" root) :type 'user-error)
+          ;; RET: the file, line and column.
+          (save-window-excursion
+            (kdb-rg--visit "src/a.el:2:4:  'needle)" root)
+            (should (equal (buffer-file-name) a))
+            (should (looking-at "needle")))
+          ;; C-c C-o's buffer: grep's, where e edits and C-c C-c writes it back.
+          (save-window-excursion
+            (kdb-rg--grep-buffer '("src/a.el:2:4:  'needle)") "needle" root)
+            (with-current-buffer "*kdb-rg*"
+              (should (derived-mode-p 'grep-mode))
+              (should (search-forward "src/a.el:2:  'needle)" nil t))
+              (grep-change-to-grep-edit-mode)
+              (goto-char (point-min))
+              (search-forward "needle)")
+              (replace-match "thread)")
+              (grep-edit-save-changes))
+            (with-current-buffer (get-file-buffer a)
+              (should (string-match-p "'thread)" (buffer-string))))))
+      (dolist (f (list a b))
+        (when-let* ((buf (get-file-buffer f)))
+          (with-current-buffer buf (set-buffer-modified-p nil))
+          (kill-buffer buf)))
+      (when (get-buffer "*kdb-rg*") (kill-buffer "*kdb-rg*"))
+      (delete-directory root t))))
+
 ;;; init-test.el ends here
 
 (ert-deftest config-compiles-only-stale-modules-in-the-background ()
