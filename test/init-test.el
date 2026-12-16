@@ -1104,6 +1104,19 @@
       (when (get-buffer "*kdb-rg*") (kill-buffer "*kdb-rg*"))
       (delete-directory root t))))
 
+;; M-s g lists its matches one a line; other prompts stay as they were.
+(ert-deftest rg-matches-are-listed-vertically-there-only ()
+  (require 'icomplete)
+  (let ((icomplete-vertical-mode nil) seen visited)
+    (cl-letf (((symbol-function 'kdb-rg--matches) (lambda (&rest _) '(("a.el:1:1:x") . 1)))
+              ((symbol-function 'completing-read)
+               (lambda (&rest _) (setq seen icomplete-vertical-mode) "a.el:1:1:x"))
+              ((symbol-function 'kdb-rg--visit) (lambda (line _) (setq visited line))))
+      (kdb-rg "x" temporary-file-directory))
+    (should (eq seen t))
+    (should-not icomplete-vertical-mode)
+    (should (equal visited "a.el:1:1:x"))))
+
 ;;; init-test.el ends here
 
 (ert-deftest config-compiles-only-stale-modules-in-the-background ()

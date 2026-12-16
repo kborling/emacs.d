@@ -1328,7 +1328,8 @@ Returns (LINES . TOTAL): at most `kdb-rg-limit' lines, of TOTAL."
 (defun kdb-rg (pattern &optional dir)
   "Search the project for PATTERN with ripgrep, then narrow the matches.
 DIR, with a prefix argument, is a folder you pick.  The matches are
-offered as FILE:LINE:COLUMN:TEXT: words narrow them by file or text.
+offered as FILE:LINE:COLUMN:TEXT, one a line: words narrow them by
+file or text.
 RET goes to one (M-, comes back); C-c C-o puts those still shown in a
 *grep* buffer, where e edits them in place and C-c C-c saves."
   (interactive
@@ -1343,11 +1344,18 @@ RET goes to one (M-, comes back); C-c C-o puts those still shown in a
          (found (progn (message "Searching %s..." (abbreviate-file-name root))
                        (kdb-rg--matches pattern root)))
          (lines (car found))
-         (kdb-rg--search (cons pattern root)))
+         (kdb-rg--search (cons pattern root))
+         ;; One match a line, as fido-vertical-mode shows them; files and
+         ;; buffers elsewhere stay side by side.  Checked as it redraws.
+         (icomplete-vertical-mode t))
     (unless lines (user-error "No matches for %s in %s" pattern (abbreviate-file-name root)))
     (kdb-rg--visit
      (minibuffer-with-setup-hook
-         (:append (lambda () (use-local-map (make-composed-keymap kdb-rg-minibuffer-map (current-local-map)))))
+         (:append (lambda ()
+                    ;; Vertical's own setup (up/down, more rows), hooked only when it's on everywhere.
+                    (unless (memq #'icomplete--vertical-minibuffer-setup icomplete-minibuffer-setup-hook)
+                      (icomplete--vertical-minibuffer-setup))
+                    (use-local-map (make-composed-keymap kdb-rg-minibuffer-map (current-local-map)))))
        (completing-read
         (format "%s (%d%s, C-c C-o to a buffer): " pattern (length lines)
                 (if (> (cdr found) (length lines)) (format " of %d" (cdr found)) ""))
