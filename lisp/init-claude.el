@@ -400,15 +400,20 @@ Windows here, they find any two folders equal."
 Size too: reconverting keeps a file's mtime, and a CLIENT relabel changes
 its size.")
 
-(defun kdb-claude--org-header (file)
-  "Return an alist of the #+KEYWORD values in the header of org FILE."
-  (let* ((attrs (file-attributes file))
-         (key (cons (file-attribute-modification-time attrs) (file-attribute-size attrs)))
-         (hit (gethash file kdb-claude--header-cache)))
+(defun kdb-claude--cached (table file attrs compute)
+  "COMPUTE's value for FILE, kept in TABLE while FILE's mtime and size stay
+as ATTRS, its `file-attributes', has them."
+  (let ((key (cons (file-attribute-modification-time attrs) (file-attribute-size attrs)))
+        (hit (gethash file table)))
     (if (equal (car hit) key)
         (cdr hit)
-      (cdr (puthash file (cons key (kdb-claude--read-org-header file))
-                    kdb-claude--header-cache)))))
+      (cdr (puthash file (cons key (funcall compute)) table)))))
+
+(defun kdb-claude--org-header (file &optional attrs)
+  "Return an alist of the #+KEYWORD values in the header of org FILE.
+ATTRS, its `file-attributes' if the caller has them, saves a lookup."
+  (kdb-claude--cached kdb-claude--header-cache file (or attrs (file-attributes file))
+                      (lambda () (kdb-claude--read-org-header file))))
 
 (defun kdb-claude--read-org-header (file)
   "Read the #+KEYWORD values in the header of org FILE."
@@ -570,9 +575,20 @@ directory, so a refresh asks the disk once for each."
       branch)))
 
 (defun kdb-claude--archived-orgs ()
-  "Every archived session's org file, not looking inside .git."
-  (directory-files-recursively (kdb-claude--ensure-archive) "\\.org\\'" nil
-                               (lambda (dir) (not (equal (file-name-nondirectory dir) ".git")))))
+  "Every archived session's org file: code-sessions/PROJECT/ and desktop/.
+Listed, where the sync puts them: walking the archive checks every
+entry in it, which Windows makes slow."
+  (let ((archive (kdb-claude--ensure-archive))
+        (orgs (lambda (dir) (ignore-errors (directory-files dir t "\\.org\\'" t)))))
+    (append (mapcan orgs (ignore-errors
+                           (directory-files (expand-file-name "code-sessions" archive) t "\\`[^.]" t)))
+            (funcall orgs (expand-file-name "desktop" archive)))))
+
+(defvar kdb-claude--last-prompt-cache (make-hash-table :test #'equal)
+  "FILE -> ((MTIME . SIZE) . its last prompt), as `kdb-claude--header-cache'.")
+
+(defvar kdb-claude--worktrees (make-hash-table :test #'equal)
+  "Directory -> whether it is a git worktree, for the history's Branch.")
 
 (defun kdb-claude--last-prompt (file)
   "The last thing you asked in archived FILE that says something, or nil.
@@ -622,21 +638,23 @@ year, else the date.  The full time stays on it, for sorting."
 (defun kdb-claude--history-entries ()
   "Return `tabulated-list-entries' for every archived session."
   (let ((live (kdb-claude--live-sessions))
-        (worktrees (make-hash-table :test #'equal))
         (found (cdr kdb-claude--history-search)))
     (delq nil
           (mapcar
            (lambda (f)
              (when (or (null kdb-claude--history-search) (member f found))
-               (let* ((h (kdb-claude--org-header f))
+               (let* ((attrs (file-attributes f))  ; once, for both caches
+                      (h (kdb-claude--org-header f attrs))
                       (cwd (cdr (assoc "CWD" h)))
                       (title (or (cdr (assoc "TITLE" h)) (file-name-base f)))
-                      (asked (or (kdb-claude--last-prompt f) ""))
+                      (asked (or (kdb-claude--cached kdb-claude--last-prompt-cache f attrs
+                                                     (lambda () (kdb-claude--last-prompt f)))
+                                 ""))
                       (project (cond ((let ((p (cdr (assoc "PROJECT" h))))
                                         (and p (not (string-empty-p p)) p)))
                                      (cwd (file-name-nondirectory (directory-file-name cwd)))
                                      (t "")))
-                      (branch (kdb-claude--history-branch h worktrees)))
+                      (branch (kdb-claude--history-branch h kdb-claude--worktrees)))
                  (when (or (null kdb-claude--history-filter)
                            (string-match-p kdb-claude--history-filter
                                            (string-join (list title asked project branch
@@ -752,7 +770,7 @@ Shows the archive as it is, then redraws once a background sync is done."
     (with-current-buffer (get-buffer-create "*Claude History*")
       (kdb-claude-history-mode)
       (setq kdb-claude--history-from from)
-      (tabulated-list-print)
+      ;; Drawn once, fitted to its window: each draw reads every session.
       (pop-to-buffer-same-window (current-buffer))
       (kdb-claude--history-fit (selected-window))
       (goto-char (point-min))
@@ -775,13 +793,30 @@ or source match REGEXP.  Empty input shows everything."
   (tabulated-list-print))
 
 (defun kdb-claude--sessions-mentioning (query)
-  "The archived sessions whose text has QUERY, any case."
-  (let ((case-fold-search t))
-    (seq-filter (lambda (file)
-                  (with-temp-buffer
-                    (insert-file-contents file)
-                    (search-forward query nil t)))
-                (kdb-claude--archived-orgs))))
+  "The archived sessions whose text has QUERY, any case.
+By ripgrep where it's installed: Emacs reading every session is slow."
+  (let* ((orgs (kdb-claude--archived-orgs))
+         (archive (kdb-claude--ensure-archive))
+         (rg (executable-find "rg"))
+         (found (and rg
+                     (with-temp-buffer
+                       (let ((default-directory archive)
+                             (coding-system-for-read 'utf-8))
+                         ;; 0: some found; 1: none.  Else, read them here.
+                         (and (memq (call-process rg nil t nil "-l" "-i" "-F" "--no-messages"
+                                                  "--glob" "*.org" "--" query "code-sessions" "desktop")
+                                    '(0 1))
+                              (cons 'rg (mapcar (lambda (line)
+                                                  (expand-file-name (subst-char-in-string ?\\ ?/ line) archive))
+                                                (split-string (buffer-string) "\n" t)))))))))
+    (if found
+        (seq-filter (lambda (file) (member file (cdr found))) orgs)
+      (let ((case-fold-search t))
+        (seq-filter (lambda (file)
+                      (with-temp-buffer
+                        (insert-file-contents file)
+                        (search-forward query nil t)))
+                    orgs)))))
 
 (defun kdb-claude-history-search (query)
   "Narrow the history to the sessions that mention QUERY, any case.

@@ -354,7 +354,8 @@ Not a stub: `tabulated-list-get-id' is inlined in compiled code."
     (make-directory (expand-file-name ".git" main))                       ; a checkout
     (with-temp-file (expand-file-name ".git" wt) (insert "gitdir: x\n"))  ; a worktree
     (dolist (s `(("a" ,main "main") ("b" ,wt "feature") ("c" ,main "main") ("d" ,main "")))
-      (with-temp-file (expand-file-name (concat (car s) ".org") archive)
+      (make-directory (expand-file-name "code-sessions/-p/" archive) t)
+      (with-temp-file (expand-file-name (concat "code-sessions/-p/" (car s) ".org") archive)
         (insert (format "#+TITLE: %s\n#+CWD: %s\n#+BRANCH: %s\n" (car s) (nth 1 s) (nth 2 s)))))
     (set-window-buffer (selected-window) shown)
     (cl-letf (((symbol-function 'kdb-claude--ensure-archive) (lambda () archive))
@@ -467,9 +468,9 @@ Not a stub: `tabulated-list-get-id' is inlined in compiled code."
 
 (ert-deftest recent-sessions-newest-first-open-on-top ()
   (let* ((archive (file-name-as-directory (make-temp-file "archive" t)))
-         (code (expand-file-name "code-sessions/" archive))
+         (code (expand-file-name "code-sessions/-p/" archive))  ; where sync puts them
          resumed gone)
-    (make-directory code)
+    (make-directory code t)
     (cl-flet ((session (id title updated &optional client cwd)
                 (with-temp-file (expand-file-name (concat id ".org") code)
                   (insert (format "#+TITLE: %s\n#+UPDATED: %s\n#+CWD: %s\n#+CLIENT: %s\n#+BRANCH: main\n"
@@ -656,11 +657,11 @@ Not a stub: `tabulated-list-get-id' is inlined in compiled code."
 
 (ert-deftest recent-reads-only-the-newest-headers ()
   (let* ((archive (file-name-as-directory (make-temp-file "archive" t)))
-         (code (expand-file-name "code-sessions/" archive))
+         (code (expand-file-name "code-sessions/-p/" archive))  ; where sync puts them
          (kdb-claude-recent-count 3)
          (header (symbol-function 'kdb-claude--read-org-header))
          (read 0))
-    (make-directory code)
+    (make-directory code t)
     ;; 40 sessions a minute apart, s39 newest; s30 to s39 are one-shots.
     (dotimes (i 40)
       (let ((f (expand-file-name (format "s%02d.org" i) code))
@@ -883,9 +884,14 @@ Not a stub: `tabulated-list-get-id' is inlined in compiled code."
                     f)))
          (hit (funcall write "a" "Login bug" "the Redirect loop again, on login"))
          (_miss (funcall write "b" "Styling" "make the header blue please")))
+    ;; By ripgrep where it's installed, else by reading the sessions here.
+    (dolist (rg (delete-dups (list (executable-find "rg") nil)))
     (cl-letf (((symbol-function 'kdb-claude--ensure-archive) (lambda () archive))
               ((symbol-function 'kdb-claude--live-sessions) #'ignore)
-              ((symbol-function 'kdb-claude--read) (lambda (&rest _) "redirect loop")))
+              ((symbol-function 'kdb-claude--read) (lambda (&rest _) "redirect loop"))
+              ((symbol-function 'executable-find)
+               (let ((real (symbol-function 'executable-find)))
+                 (lambda (name &rest args) (if (equal name "rg") rg (apply real name args))))))
       (with-temp-buffer
         (kdb-claude-history-mode)
         (call-interactively #'kdb-claude-history-search)
@@ -897,7 +903,7 @@ Not a stub: `tabulated-list-get-id' is inlined in compiled code."
         (kdb-claude-history-open)
         (should (equal (buffer-file-name) hit))
         (should (looking-at "Redirect loop"))
-        (kill-buffer)))
+        (kill-buffer))))
     (delete-directory archive t)))
 
 ;; The columns fill the window: title and last asked share what the others leave.
