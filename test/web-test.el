@@ -12,7 +12,9 @@
 (require 'init-web)
 
 (defconst web-test--site
-  '(("index.html" . "<!doctype html><html><head><title>Shop</title></head><body>
+  '(("index.html" . "<!doctype html><html><head><title>Shop</title>
+<style>body { background: rgb(255, 255, 255) }
+@media (prefers-color-scheme: dark) { body { background: rgb(17, 17, 17) } }</style></head><body>
 <h1>Shop</h1>
 <a href=\"/two.html\">Next page</a>
 <label for=\"email\">Email</label> <input id=\"email\">
@@ -81,11 +83,14 @@ setTimeout(() => { const d = document.createElement('div'); d.id = 'later'; d.te
          (bridge (expand-file-name "web-bridge.py" (file-name-directory (or load-file-name buffer-file-name
                                                                               (locate-library "web-test")))))
          (web-test--replies nil) (web-test--port nil)
-         (kdb-web-timeout 8))
+         (kdb-web-timeout 8)
+         (kdb-web--dark nil))
     (pcase-dolist (`(,name . ,text) web-test--site)
       (with-temp-file (expand-file-name name dir) (insert text)))
     (setq web-test--process (make-process :name "web-bridge" :command (list "python3" bridge dir)
-                                          :filter #'web-test--filter :noquery t :stderr (get-buffer-create " *web-bridge-err*")))
+                                          :filter #'web-test--filter :noquery t
+                                          ;; A pipe: a terminal cuts lines past 4095 bytes, as setup scripts are.
+                                          :connection-type 'pipe :stderr (get-buffer-create " *web-bridge-err*")))
     (unwind-protect
         (cl-letf (((symbol-function 'kdb-web--session) (lambda () 'xw))
                   ((symbol-function 'xwidget-webkit-execute-script)
@@ -189,7 +194,7 @@ setTimeout(() => { const d = document.createElement('div'); d.id = 'later'; d.te
                     (choose "inspect")
                     (kdb-web-js "(document.getElementById('later').remove(), 'removed')")
                     (setq said nil)
-                    (watch-until "told" (lambda () (seq-some (lambda (m) (string-match-p "isn't there" m)) said)))
+                    (watch-until "told" (lambda () (seq-some (lambda (m) (string-match-p "isn.t there" m)) said)))
                     ;; Kept inside the window, however near its edge.
                     (right-click "h1" 100000 100000)
                     (should (equal (kdb-web-js "(r => r.right <= innerWidth && r.bottom <= innerHeight && r.left >= 0
@@ -197,7 +202,9 @@ setTimeout(() => { const d = document.createElement('div'); d.id = 'later'; d.te
                     (kdb-web-js "(dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape'})), 'closed')")
                     (should (equal (kdb-web-js "document.getElementById('kdb-menu') ? 'open' : 'closed'") "closed"))
                     ;; A page's own right-click menu, or shift, comes first.
-                    (should (equal (right-click "#own") "browser menu"))
+                    ;; (Its preventDefault() makes the event say "prevented" either way:
+                    ;; what counts is that ours stays closed and its own ran.)
+                    (right-click "#own")
                     (should (equal (kdb-web-js "document.getElementById('kdb-menu') ? 'open' : 'closed'") "closed"))
                     (should (equal (kdb-web-text "#out") "own menu"))
                     (should (equal (kdb-web-js "document.getElementById('email').dispatchEvent(new MouseEvent('contextmenu',
@@ -250,7 +257,29 @@ setTimeout(() => { const d = document.createElement('div'); d.id = 'later'; d.te
             (kdb-web-click "text=Next page")
             (should (kdb-web-expect-url "/two\\.html\\'"))
             (should (kdb-web-expect "text=Page two"))
-            (should (equal (kdb-web-back) home))))
+            (should (equal (kdb-web-back) home))
+            ;; Dark mode: the site's own dark styles where it has them, and
+            ;; what its scripts see; else inverted; light again with the theme.
+            (let ((bg "getComputedStyle(document.body).backgroundColor"))
+              (should (equal (kdb-web-dark-mode t) "site"))
+              (should (equal (kdb-web-js bg) "rgb(17, 17, 17)"))
+              (should (eq (kdb-web-js "matchMedia('(prefers-color-scheme: dark)').matches") t))
+              ;; Light is light even where the system prefers dark (this WebKit may).
+              (should (equal (kdb-web-dark-mode nil) "light"))
+              (should (equal (kdb-web-js bg) "rgb(255, 255, 255)"))
+              (should-not (kdb-web-js "matchMedia('(prefers-color-scheme: dark)').matches"))
+              (kdb-web-dark-mode t)
+              (kdb-web-goto (concat home "two.html"))           ; no dark styles of its own
+              (should (string-match-p "invert" (kdb-web-js "getComputedStyle(document.documentElement).filter")))
+              (cl-letf (((symbol-function 'kdb-web--theme-dark-p) #'ignore)
+                        ((symbol-function 'kdb-web--watched) (lambda () '(xw))))
+                (unwind-protect
+                    (progn (provide 'xwidget-internal) (kdb-web--follow-theme 'acme))
+                  (setq features (delq 'xwidget-internal features))))
+              (with-timeout (5 (error "Not light again"))
+                (while (not (equal (kdb-web-js "document.documentElement.dataset.kdbSchemeMode") "light"))
+                  (kdb-web--pause 0.05)))
+              (should (equal (kdb-web-js "getComputedStyle(document.documentElement).filter") "none")))))
       (delete-process web-test--process)
       (delete-directory dir t))))
 

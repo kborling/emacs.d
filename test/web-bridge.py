@@ -75,8 +75,13 @@ def on_input(fd, condition):
     return True
 
 
-GLib.unix_fd_add_full(GLib.PRIORITY_DEFAULT, sys.stdin.fileno(),
-                      GLib.IOCondition.IN | GLib.IOCondition.HUP, on_input)
+try:
+    gi.require_version('GLibUnix', '2.0')
+    from gi.repository import GLibUnix
+    fd_add = GLibUnix.fd_add_full
+except (ValueError, ImportError):
+    fd_add = GLib.unix_fd_add_full
+fd_add(GLib.PRIORITY_DEFAULT, sys.stdin.fileno(), GLib.IOCondition.IN | GLib.IOCondition.HUP, on_input)
 view.load_uri('about:blank')
 reply({'port': server.server_address[1]})
 Gtk.main()

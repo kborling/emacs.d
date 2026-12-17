@@ -168,7 +168,8 @@ each %s is where `kdb-web--menu-js' goes, put in or brought up to date.")
   if (window.__kdbMenu) window.__kdbMenu.off();
   let m = null;
   const close = ev => {
-    if (!m || (ev && ev.target && m.contains(ev.target))) return;
+    // The window itself is the target of blur, resize and some keys: no Node.
+    if (!m || (ev && ev.target instanceof Node && m.contains(ev.target))) return;
     m.remove(); m = null;
     for (const t of ['mousedown', 'keydown', 'scroll']) removeEventListener(t, close, true);
     removeEventListener('resize', close); removeEventListener('blur', close);
@@ -215,10 +216,12 @@ each %s is where `kdb-web--menu-js' goes, put in or brought up to date.")
 Choosing one sets __kdb.ask, which `kdb-web--watch' picks up.")
 
 (defun kdb-web--instrument-script ()
-  "JavaScript putting in `kdb-web--instrument-js', with the menu."
+  "JavaScript putting in `kdb-web--instrument-js', with the menu, and the
+page in the current mode, dark or light (`kdb-web-dark-mode')."
   (let ((menu (format kdb-web--menu-js kdb-web--menu-version)))
-    (format "(%s)(%s)" (format kdb-web--instrument-js menu menu)
-            (if kdb-web-accept-dialogs "true" "false"))))
+    (format "((%s)(%s), %s)" (format kdb-web--instrument-js menu menu)
+            (if kdb-web-accept-dialogs "true" "false")
+            (kdb-web--dark-script))))
 
 (defun kdb-web--instrument ()
   "Start keeping the page's console, errors, requests and dialogs, once."
@@ -839,6 +842,107 @@ Inspect shows the element in a buffer; locator copies one for it."
   "Start `kdb-web--watch', once."
   (unless (timerp kdb-web--watch-timer)
     (setq kdb-web--watch-timer (run-with-timer 0.5 0.5 #'kdb-web--watch))))
+
+;;;; Dark mode, following the Emacs theme
+
+(defvar kdb-web-dark-style 'auto
+  "How a page goes dark: `site' uses its own dark styles (prefers-color-scheme,
+as Playwright's colorScheme emulates), `invert' inverts its colors, images
+kept; `auto' the first where the page has them, else the second.")
+
+(defconst kdb-web--dark-js "
+((dark, how) => {
+  const root = document.documentElement, scheme = dark ? 'dark' : 'light', want = scheme + ' ' + how;
+  if (root.dataset.kdbScheme === want) return root.dataset.kdbSchemeMode;
+  // Undo the last mode.
+  const old = document.getElementById('kdb-dark'); if (old) old.remove();
+  for (const [list, text] of window.__kdbMedia || []) { try { list.mediaText = text; } catch (e) {} }
+  window.__kdbMedia = [];
+  if (window.__kdbMatchMedia) { window.matchMedia = window.__kdbMatchMedia; delete window.__kdbMatchMedia; }
+  root.style.removeProperty('color-scheme');
+  // The site's own prefers-color-scheme rules, in the stylesheets this page
+  // may read (its own site's, not a CDN's): SCHEME's made to match, the
+  // other's not, whatever the system prefers.  Restored at the next change.
+  let found = false;
+  const yes = '(min-width: 0px)', no = '(max-width: 0.001px)';
+  const force = list => {
+    if (!list || !/prefers-color-scheme/.test(list.mediaText)) return;
+    found = true;
+    window.__kdbMedia.push([list, list.mediaText]);
+    list.mediaText = list.mediaText.replace(/\\(\\s*prefers-color-scheme:\\s*(dark|light)\\s*\\)/g,
+                                            (_, s) => s === scheme ? yes : no);
+  };
+  const walk = rules => { for (const r of rules) {
+    force(r.media);
+    try { if (r.styleSheet) { force(r.styleSheet.media); walk(r.styleSheet.cssRules); } } catch (e) {}
+    if (r.cssRules) walk(r.cssRules); } };
+  for (const sheet of document.styleSheets) { try { force(sheet.media); walk(sheet.cssRules); } catch (e) {} }
+  // No dark design of its own: inverted, images kept.
+  const mode = dark && (how === 'invert' || (how === 'auto' && !found)) ? 'invert' : dark ? 'site' : 'light';
+  if (mode === 'invert') {
+    const style = document.createElement('style');
+    style.id = 'kdb-dark';
+    style.textContent = 'html { filter: invert(1) hue-rotate(180deg) !important; background: #fff; }'
+      + ' img, video, picture, canvas, iframe, embed, object { filter: invert(1) hue-rotate(180deg) !important; }';
+    root.append(style);
+  } else {
+    root.style.setProperty('color-scheme', scheme);
+    // A script asking sees the same.
+    const original = window.__kdbMatchMedia = window.matchMedia;
+    window.matchMedia = q => {
+      const m = /prefers-color-scheme:\\s*(dark|light)/.exec(q);
+      if (!m) return original.call(window, q);
+      return {matches: m[1] === scheme, media: q, onchange: null, addListener() {}, removeListener() {},
+              addEventListener() {}, removeEventListener() {}, dispatchEvent() { return false; }};
+    };
+  }
+  root.dataset.kdbScheme = want;
+  root.dataset.kdbSchemeMode = mode;
+  return mode;
+})"
+  "Make the page dark or light whatever the system prefers: its own
+prefers-color-scheme styles forced (or inverted, for dark, where it has
+none).  Returns how: site, invert or light.")
+
+(defun kdb-web--theme-dark-p ()
+  "Non-nil if the Emacs theme has a dark background."
+  (require 'color)
+  (let ((rgb (ignore-errors (color-name-to-rgb (face-background 'default nil t)))))
+    (if rgb (color-dark-p rgb) (eq (frame-parameter nil 'background-mode) 'dark))))
+
+(defvar kdb-web--dark (kdb-web--theme-dark-p)
+  "Whether pages are dark: as the Emacs theme is, until `kdb-web-dark-mode'.")
+
+(defun kdb-web--dark-script ()
+  "JavaScript putting the page in the current mode."
+  (format "%s(%s, %s)" kdb-web--dark-js (if kdb-web--dark "true" "false")
+          (json-encode (symbol-name kdb-web-dark-style))))
+
+(defun kdb-web--follow-theme (&rest _)
+  "Pages dark with a dark Emacs theme, light with a light one, all of them.
+For `enable-theme-functions': S-t, s-T, `load-theme'."
+  (setq kdb-web--dark (kdb-web--theme-dark-p))
+  (when (featurep 'xwidget-internal)
+    (dolist (xw (kdb-web--watched))
+      (xwidget-webkit-execute-script xw (kdb-web--dark-script)))))
+
+(add-hook 'enable-theme-functions #'kdb-web--follow-theme)
+
+;;;###autoload
+(defun kdb-web-dark-mode (&optional dark)
+  "Toggle the pages between dark and light, until the Emacs theme changes.
+From Lisp, DARK says which: non-nil dark, nil light; `site', `invert' or
+`auto' also set `kdb-web-dark-style'.  Pages load in the same mode.
+Returns how this page went: site, invert or light."
+  (interactive (list (not kdb-web--dark)))
+  (when (memq dark '(site invert auto)) (setq kdb-web-dark-style dark))
+  (setq kdb-web--dark (and dark t))
+  (dolist (xw (kdb-web--watched))
+    (unless (eq xw (kdb-web--session))
+      (xwidget-webkit-execute-script xw (kdb-web--dark-script))))
+  (let ((how (kdb-web-js (kdb-web--dark-script))))
+    (when (called-interactively-p 'any) (message "Pages: %s" how))
+    how))
 
 ;;;; Waiting and checking
 
