@@ -793,7 +793,7 @@ it still to be set up: a page from before this file was loaded, or one
 still loading, set up (dark, say) once its HTML is in, not its images.")
 
 (defvar kdb-web--watch-timer nil
-  "Four times a second while a page is open: `kdb-web--watch'.")
+  "Ten times a second while a page is open: `kdb-web--watch'.")
 
 (defvar kdb-web--answering nil
   "Non-nil while a menu's choice is being answered: the watch waits.")
@@ -844,7 +844,7 @@ Inspect shows the element in a buffer; locator copies one for it."
 (defun kdb-web--watch-start ()
   "Start `kdb-web--watch', once."
   (unless (timerp kdb-web--watch-timer)
-    (setq kdb-web--watch-timer (run-with-timer 0.25 0.25 #'kdb-web--watch))))
+    (setq kdb-web--watch-timer (run-with-timer 0.1 0.1 #'kdb-web--watch))))
 
 ;;;; Dark mode, following the Emacs theme
 
