@@ -786,13 +786,14 @@ page's own scripts first.)"
   (advice-add 'xwidget-webkit-callback :after #'kdb-web--on-load))
 
 (defconst kdb-web--watch-js
-  "!window.__kdb ? (document.readyState === 'complete' && location.href !== 'about:blank' ? 'install' : 'wait')
+  "!window.__kdb ? (document.readyState !== 'loading' && location.href !== 'about:blank' ? 'install' : 'wait')
   : window.__kdb.ask ? (a => (window.__kdb.ask = null, a))(window.__kdb.ask) : 'ok'"
   "What the watch asks a page: was its menu used (inspect, locator), or is
-it still to be set up (a page from before this file was loaded).")
+it still to be set up: a page from before this file was loaded, or one
+still loading, set up (dark, say) once its HTML is in, not its images.")
 
 (defvar kdb-web--watch-timer nil
-  "Twice a second while a page is open: `kdb-web--watch'.")
+  "Four times a second while a page is open: `kdb-web--watch'.")
 
 (defvar kdb-web--answering nil
   "Non-nil while a menu's choice is being answered: the watch waits.")
@@ -843,7 +844,7 @@ Inspect shows the element in a buffer; locator copies one for it."
 (defun kdb-web--watch-start ()
   "Start `kdb-web--watch', once."
   (unless (timerp kdb-web--watch-timer)
-    (setq kdb-web--watch-timer (run-with-timer 0.5 0.5 #'kdb-web--watch))))
+    (setq kdb-web--watch-timer (run-with-timer 0.25 0.25 #'kdb-web--watch))))
 
 ;;;; Dark mode, following the Emacs theme
 
