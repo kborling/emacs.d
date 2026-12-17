@@ -695,6 +695,11 @@
           (dolist (args '(("init" "-q") ("-c" "user.name=t" "-c" "user.email=t@t" "commit"
                                          "-q" "--allow-empty" "-m" "first")))
             (apply #'call-process "git" nil nil nil args))
+          ;; All digits isn't taken for a hash (it would be a number): commit
+          ;; again until it has a letter, as most do.
+          (while (not (string-match-p "[a-f]" (car (process-lines "git" "rev-parse" "--short=7" "HEAD"))))
+            (call-process "git" nil nil nil "-c" "user.name=t" "-c" "user.email=t@t"
+                          "commit" "-q" "--allow-empty" "-m" "again"))
           (let ((hash (car (process-lines "git" "rev-parse" "--short=7" "HEAD"))))
             (with-temp-buffer
               (insert (format "See %s, not abc1234 or 2026112 or deadbeefcafe. Last: %s" hash hash))

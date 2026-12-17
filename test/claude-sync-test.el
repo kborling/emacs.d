@@ -6,6 +6,9 @@
 (require 'ert)
 (require 'init-claude)
 
+;; The history's saved caches go to a scratch file, not var/.
+(setq kdb-claude-history-cache-file (make-temp-file "claude-history-cache" nil ".eld"))
+
 (defun test-jsonl (dir name text)
   (make-directory dir t)
   (with-temp-file (expand-file-name (concat name ".jsonl") dir)
@@ -930,5 +933,74 @@ Not a stub: `tabulated-list-get-id' is inlined in compiled code."
         (should (looking-at-p ".*Title.*Last asked.*When.*Project.*Branch"))
         (should (string-match-p "open" (format "%s" header-line-format)))))
     (delete-directory archive t)))
+
+;; The column names are spaces, not :align-to (which NEO Emacs doesn't place):
+;; each starts where its column does, and they span the window.
+(ert-deftest history-heading-lines-up-with-the-rows ()
+  (let ((archive (file-name-as-directory (make-temp-file "archive" t))))
+    (make-directory (expand-file-name "code-sessions/-p/" archive) t)
+    (with-temp-file (expand-file-name "code-sessions/-p/a.org" archive)
+      (insert "#+TITLE: A title\n#+PROJECT: app\n#+DATE: 2026-12-01 10:00\n\n"
+              "* You\n\nWhy does the login page redirect forever?\n"))
+    (cl-letf (((symbol-function 'kdb-claude--ensure-archive) (lambda () archive))
+              ((symbol-function 'kdb-claude--live-sessions) #'ignore)
+              ((symbol-function 'window-body-width) (lambda (&rest _) 160)))
+      (with-temp-buffer
+        (kdb-claude-history-mode)
+        (set-window-buffer (selected-window) (current-buffer))
+        (kdb-claude--history-fit (selected-window))
+        (goto-char (point-min))
+        (let ((head (buffer-substring-no-properties (point) (line-end-position)))
+              (row (progn (forward-line 1) (buffer-substring-no-properties (point) (line-end-position)))))
+          (should (= (string-width head) 160))
+          (dolist (pair '(("Last asked" . "Why does") ("Project" . "app")))
+            (should (= (string-match (car pair) head) (string-match (cdr pair) row)))))))
+    (delete-directory archive t)))
+
+;; A fresh Emacs reads the sessions only if they changed since the last one saved.
+(ert-deftest history-caches-outlive-the-emacs ()
+  (let* ((archive (file-name-as-directory (make-temp-file "archive" t)))
+         (kdb-claude-history-cache-file (make-temp-file "cache" nil ".eld"))
+         (kdb-claude--header-cache (make-hash-table :test #'equal))
+         (kdb-claude--last-prompt-cache (make-hash-table :test #'equal))
+         (kdb-claude--history-cache-loaded nil)
+         (kdb-claude--history-cache-dirty nil)
+         (reads 0))
+    (make-directory (expand-file-name "code-sessions/-p/" archive) t)
+    (dolist (n '("a" "b"))
+      (with-temp-file (expand-file-name (format "code-sessions/-p/%s.org" n) archive)
+        (insert "#+TITLE: " n "\n\n* You\n\nA question that says something here\n")))
+    (cl-letf (((symbol-function 'kdb-claude--ensure-archive) (lambda () archive))
+              ((symbol-function 'kdb-claude--live-sessions) #'ignore))
+      (should (= (length (kdb-claude--history-entries)) 2))
+      ;; As if Emacs restarted: empty caches, loaded from the file.
+      (clrhash kdb-claude--header-cache)
+      (clrhash kdb-claude--last-prompt-cache)
+      (setq kdb-claude--history-cache-loaded nil)
+      (let ((real (symbol-function 'insert-file-contents)))
+        (cl-letf (((symbol-function 'insert-file-contents)
+                   (lambda (file &rest args)
+                     (unless (equal file kdb-claude-history-cache-file) (cl-incf reads))
+                     (apply real file args))))
+          (should (equal (mapcar (lambda (e) (aref (cadr e) 2)) (kdb-claude--history-entries))
+                         '("A question that says something here" "A question that says something here")))
+          (should (= reads 0))
+          ;; A changed session is read again.
+          (with-temp-file (expand-file-name "code-sessions/-p/a.org" archive)
+            (insert "#+TITLE: a\n\n* You\n\nSomething else entirely, asked later\n"))
+          (kdb-claude--history-entries)
+          (should (= reads 2)))))                            ; its header and its last prompt
+    (delete-directory archive t)
+    (delete-file kdb-claude-history-cache-file)))
+
+;; After the background sync, the history is drawn again only if it changed something.
+(ert-deftest history-redraws-after-a-sync-only-if-it-changed ()
+  (with-current-buffer (get-buffer-create " *claude-archive-sync*")
+    (erase-buffer)
+    (insert "Synced 0 Claude Code sessions\n")
+    (should-not (kdb-claude--sync-changed-p))
+    (insert "Synced 3 Claude Code sessions (2 Emacs)\n")
+    (should (kdb-claude--sync-changed-p))
+    (kill-buffer)))
 
 ;;; claude-sync-test.el ends here

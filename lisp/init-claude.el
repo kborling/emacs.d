@@ -400,6 +400,8 @@ Windows here, they find any two folders equal."
 Size too: reconverting keeps a file's mtime, and a CLIENT relabel changes
 its size.")
 
+(defvar kdb-claude--history-cache-dirty)  ; below, with the caches it saves
+
 (defun kdb-claude--cached (table file attrs compute)
   "COMPUTE's value for FILE, kept in TABLE while FILE's mtime and size stay
 as ATTRS, its `file-attributes', has them."
@@ -407,6 +409,7 @@ as ATTRS, its `file-attributes', has them."
         (hit (gethash file table)))
     (if (equal (car hit) key)
         (cdr hit)
+      (setq kdb-claude--history-cache-dirty t)
       (cdr (puthash file (cons key (funcall compute)) table)))))
 
 (defun kdb-claude--org-header (file &optional attrs)
@@ -590,6 +593,49 @@ entry in it, which Windows makes slow."
 (defvar kdb-claude--worktrees (make-hash-table :test #'equal)
   "Directory -> whether it is a git worktree, for the history's Branch.")
 
+(defvar kdb-claude-history-cache-file nil
+  "Where the history's caches are kept across restarts; nil: in var/.")
+
+(defun kdb-claude--history-cache-file ()
+  "Where the history's header and last-prompt caches are kept across restarts."
+  (or kdb-claude-history-cache-file
+      (expand-file-name "claude-history-cache.eld"
+                        (if (boundp 'user-emacs-var-directory) user-emacs-var-directory
+                          (locate-user-emacs-file "var/")))))
+
+(defvar kdb-claude--history-cache-loaded nil)
+(defvar kdb-claude--history-cache-dirty nil
+  "Non-nil when the caches gained entries since they were saved.")
+
+(defun kdb-claude--history-cache-load ()
+  "Fill the empty caches from the last Emacs's, once.
+Each entry still holds only while its file's mtime and size match:
+a fresh Emacs (Windows above all) needn't read every session again."
+  (unless kdb-claude--history-cache-loaded
+    (setq kdb-claude--history-cache-loaded t)
+    (when-let* ((saved (ignore-errors
+                         (with-temp-buffer
+                           (insert-file-contents (kdb-claude--history-cache-file))
+                           (read (current-buffer))))))
+      (pcase-dolist (`(,table . ,entries) (list (cons kdb-claude--header-cache (car saved))
+                                                (cons kdb-claude--last-prompt-cache (cdr saved))))
+        (pcase-dolist (`(,file . ,value) entries)
+          (unless (gethash file table) (puthash file value table)))))))
+
+(defun kdb-claude--history-cache-save ()
+  "Save the caches if they changed, for the next Emacs."
+  (when kdb-claude--history-cache-dirty
+    (setq kdb-claude--history-cache-dirty nil)
+    (let ((alist (lambda (table) (let (l) (maphash (lambda (k v) (push (cons k v) l)) table) l)))
+          (file (kdb-claude--history-cache-file))
+          (print-length nil) (print-level nil) (coding-system-for-write 'utf-8-unix))
+      (with-demoted-errors "Saving the Claude history cache: %S"
+        (make-directory (file-name-directory file) t)
+        (with-temp-file file
+          (prin1 (cons (funcall alist kdb-claude--header-cache)
+                       (funcall alist kdb-claude--last-prompt-cache))
+                 (current-buffer)))))))
+
 (defun kdb-claude--last-prompt (file)
   "The last thing you asked in archived FILE that says something, or nil.
 Not a short reply (\"yes\", \"push it\"), nor a message Emacs or Claude
@@ -637,6 +683,12 @@ year, else the date.  The full time stays on it, for sorting."
 
 (defun kdb-claude--history-entries ()
   "Return `tabulated-list-entries' for every archived session."
+  (kdb-claude--history-cache-load)
+  (prog1 (kdb-claude--history-rows)
+    (kdb-claude--history-cache-save)))
+
+(defun kdb-claude--history-rows ()
+  "The history's rows, from the caches where files haven't changed."
   (let ((live (kdb-claude--live-sessions))
         (found (cdr kdb-claude--history-search)))
     (delq nil
@@ -725,6 +777,29 @@ gets about 20, the rest of the line."
 (defvar-local kdb-claude--history-width nil
   "The window width the history's columns were last fitted to.")
 
+(defun kdb-claude--history-header (width)
+  "The column names, padded with spaces to their columns, then to WIDTH.
+Spaces, not tabulated-list's :align-to, which NEO Emacs doesn't place:
+the names bunched up at the left, the face short of the window's edge."
+  (let ((sort (car tabulated-list-sort-key)))
+    (string-pad
+     (mapconcat (pcase-lambda (`(,name ,w . ,_))
+                  (let ((label (if (equal name sort)
+                                   (concat name (if (cdr tabulated-list-sort-key) " ▼" " ▲"))
+                                 name)))
+                    (if (> w 0) (truncate-string-to-width label (1+ w) nil ?\s) label)))
+                tabulated-list-format "")
+     width)))
+
+(defun kdb-claude--history-init-header (&rest _)
+  "In the history, the column names as `kdb-claude--history-header' draws them.
+After `tabulated-list-init-header', which sorting runs again."
+  (when (derived-mode-p 'kdb-claude-history-mode)
+    (setq tabulated-list--header-string
+          (kdb-claude--history-header (or kdb-claude--history-width 120)))))
+
+(advice-add 'tabulated-list-init-header :after #'kdb-claude--history-init-header)
+
 (defun kdb-claude--history-fit (&optional window)
   "Fit the history's columns to WINDOW's width, redrawing when it changed.
 For `window-size-change-functions', so a resize or split refits them."
@@ -777,12 +852,22 @@ Shows the archive as it is, then redraws once a background sync is done."
       (forward-line 1)                  ; the newest session, past the column names
       (kdb-claude--history-refresh))))
 
+(defun kdb-claude--sync-changed-p ()
+  "Non-nil if the last background sync archived new or changed sessions."
+  (when-let* ((buf (get-buffer " *claude-archive-sync*")))
+    (with-current-buffer buf
+      (save-excursion
+        (goto-char (point-max))
+        (and (re-search-backward "Synced \\([0-9]+\\) Claude Code sessions" nil t)
+             (> (string-to-number (match-string 1)) 0))))))
+
 (defun kdb-claude--history-refresh ()
-  "Sync in the background, then redraw this history buffer."
+  "Sync in the background, then redraw this history buffer if that changed
+anything: each draw costs, on Windows above all."
   (let ((buf (current-buffer)))
     (kdb-claude-sync-code-sessions-async
      (lambda ()
-       (when (buffer-live-p buf)
+       (when (and (buffer-live-p buf) (kdb-claude--sync-changed-p))
          (with-current-buffer buf (tabulated-list-print t)))))))
 
 (defun kdb-claude-history-filter (regexp)
