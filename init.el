@@ -2702,9 +2702,13 @@ Set in personal.el, e.g. (setq kdb-evil-project-list \\='(\"/path/to/project\"))
 (require 'init-claude-packages)
 
 ;; Web pages from Lisp, Playwright-like, where Emacs has WebKit (NEO Emacs on
-;; macOS): open, outline, click, fill (lisp/init-web.el, loaded on first use).
-(dolist (fn '(kdb-web-open kdb-web-goto kdb-web-back kdb-web-snapshot kdb-web-text
-              kdb-web-click kdb-web-fill kdb-web-submit kdb-web-wait kdb-web-js))
+;; macOS): for testing sites locally, by hand, by agents or in ERT
+;; (lisp/init-web.el, loaded on first use).
+(dolist (fn '(kdb-web-open kdb-web-goto kdb-web-back kdb-web-reload kdb-web-snapshot kdb-web-text
+              kdb-web-click kdb-web-dblclick kdb-web-hover kdb-web-fill kdb-web-type kdb-web-press
+              kdb-web-select kdb-web-check kdb-web-uncheck kdb-web-submit
+              kdb-web-wait kdb-web-expect kdb-web-expect-gone kdb-web-expect-url
+              kdb-web-console kdb-web-errors kdb-web-dialogs kdb-web-network kdb-web-screenshot kdb-web-js))
   (autoload fn "init-web"))
 
 ;; Compiled code.  Interpreted, each lambda is macroexpanded again every
