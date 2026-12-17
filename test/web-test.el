@@ -64,6 +64,15 @@ setTimeout(() => { const d = document.createElement('div'); d.id = 'later'; d.te
        (eql 0 (call-process "python3" nil nil nil "-c"
                             "import gi; gi.require_version('Gtk', '3.0'); gi.require_version('WebKit2', '4.1')"))))
 
+;; The URL prompt completes a bare address.
+(ert-deftest web-urls-get-a-scheme ()
+  (should (equal (kdb-web--complete-url "localhost:3000/a") "http://localhost:3000/a"))
+  (should (equal (kdb-web--complete-url "127.0.0.1:8080") "http://127.0.0.1:8080"))
+  (should (equal (kdb-web--complete-url "example.com") "https://example.com"))
+  (should (equal (kdb-web--complete-url "http://example.com") "http://example.com"))
+  (should (equal (kdb-web--complete-url "file:///tmp/x.html") "file:///tmp/x.html"))
+  (should-error (kdb-web--complete-url "") :type 'user-error))
+
 (ert-deftest web-works-a-local-site-like-playwright ()
   (skip-unless (web-test--available-p))
   (let* ((dir (file-name-as-directory (make-temp-file "kdb-web-site" t)))
@@ -110,13 +119,27 @@ setTimeout(() => { const d = document.createElement('div'); d.id = 'later'; d.te
             (should (equal (kdb-web-text "#out") "yes"))
             (should (equal (kdb-web-dialogs) '("confirm (accepted): Sure?")))
             (kdb-web-click "text=Fetch")
-            (should (kdb-web-wait "got 7"))
+            (should (kdb-web-wait-idle))
+            (should (equal (kdb-web-text "#out") "got 7"))
             (should (member "log: fetching" (kdb-web-console)))
             (should (seq-some (lambda (r) (string-match-p "\\`GET /data.json 200 " r)) (kdb-web-network)))
             (kdb-web-click "text=Break")
             (with-timeout (5 (error "No error kept"))
               (while (not (kdb-web-errors)) (sit-for 0.1)))
             (should (string-match-p "boom" (car (kdb-web-errors))))
+            ;; A click that loads nothing returns at once, not after a load's wait.
+            (let ((start (float-time)))
+              (kdb-web-click "text=Ask")
+              (should (< (- (float-time) start) 1)))
+            ;; Inspecting: by locator, hidden or not, and by clicking one.
+            (let ((info (kdb-web-inspect "#email")))
+              (should (string-match-p "^Path: html > body > input#email$" info))
+              (should (string-match-p "^  display: " info))
+              (should (string-match-p "^HTML:\n<input id=\"email\">" info)))
+            (kdb-web-js kdb-web--pick-js)
+            (kdb-web-js "(document.getElementById('save').click(), 'clicked')")
+            (should (string-match-p "^Path: .*button#save$" (kdb-web-inspect "[data-kdb-picked]")))
+            (should (equal (kdb-web-text "#out") "yes"))          ; the pick ran no handler
             ;; Enter in a field submits its form, as a browser's does.
             (kdb-web-fill "label=Item" "widget")
             (kdb-web-press "Enter" "label=Item")

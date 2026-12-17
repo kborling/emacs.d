@@ -70,7 +70,7 @@ numbers come back as they are."
     ;; The result arrives as an event: reading input lets it in.
     (with-timeout ((or timeout kdb-web-timeout)
                    (error "The page didn't answer within %ss" (or timeout kdb-web-timeout)))
-      (while (not box) (sit-for 0.05)))
+      (while (not box) (sit-for 0.01)))
     (car box)))
 
 (defconst kdb-web--instrument-js "
@@ -105,6 +105,10 @@ numbers come back as they are."
     x.addEventListener('loadend', () => { k.pending--; keep(k.requests, x.__kdb + ' ' + (x.status || 'failed') + ' ' + ms(t0)); });
     return send.apply(this, arguments);
   };
+  addEventListener('beforeunload', () => { k.leaving = true; });
+  addEventListener('pagehide', () => { k.leaving = true; });
+  // Back to a page from the back/forward cache: here again, its state kept.
+  addEventListener('pageshow', () => { k.leaving = false; });
   window.alert = m => { keep(k.dialogs, 'alert: ' + m); };
   window.confirm = m => { keep(k.dialogs, 'confirm (' + (k.accept ? 'accepted' : 'dismissed') + '): ' + m); return k.accept; };
   window.prompt = (m, d) => { keep(k.dialogs, 'prompt (' + (k.accept ? 'accepted' : 'dismissed') + '): ' + m); return k.accept ? (d || '') : null; };
@@ -116,29 +120,68 @@ numbers come back as they are."
   "Start keeping the page's console, errors, requests and dialogs, once."
   (kdb-web-js (format "(%s)(%s)" kdb-web--instrument-js (if kdb-web-accept-dialogs "true" "false"))))
 
-(defun kdb-web--wait-ready ()
-  "Wait until the page has loaded, then until its fetch and XHR requests
-have been done for half a second (\"network idle\"), for a few seconds at
-most: a page that always has one going (long polling) gets on with it."
-  (with-timeout (kdb-web-timeout (error "The page didn't load within %ss" kdb-web-timeout))
-    (sit-for 0.3)                       ; the old page may still say complete
-    (while (not (equal (ignore-errors (kdb-web-js "document.readyState" 2)) "complete"))
-      (sit-for 0.2)))
-  (kdb-web--instrument)
-  (with-timeout (3 nil)
-    (let ((quiet 0))
-      (while (< quiet 2)
-        (setq quiet (if (equal (ignore-errors (kdb-web-js "String((window.__kdb || {}).pending || 0)" 2)) "0")
-                        (1+ quiet)
-                      0))
-        (sit-for 0.25)))))
+(defun kdb-web--page-id ()
+  "This document's id, its time origin: loading a page changes it."
+  (ignore-errors (kdb-web-js "String(performance.timeOrigin)" 2)))
+
+(defun kdb-web--wait-load (old)
+  "Wait until a page other than OLD (a `kdb-web--page-id', or nil) has loaded.
+A move within the page (history.pushState, a #hash) keeps its id: if
+the page isn't being left, a second on it is taken as that."
+  (let ((start (float-time)))
+    (with-timeout (kdb-web-timeout (error "The page didn't load within %ss" kdb-web-timeout))
+      (while (not (let ((id (kdb-web--page-id))
+                        (state (ignore-errors
+                                 (kdb-web-js "location.href === 'about:blank' ? 'blank'
+  : (window.__kdb && window.__kdb.leaving ? 'leaving ' : '') + document.readyState" 2))))
+                    (and id (equal state "complete")
+                         (or (not (equal id old)) (> (- (float-time) start) 1)))))
+        (sit-for 0.03))))
+  (kdb-web--instrument))
+
+(defun kdb-web--settle (old)
+  "After an action on page OLD: if it set off loading another, wait for that.
+As Playwright's actions do; one that loads nothing returns at once."
+  (when (with-timeout (0.25 nil)
+          (while (and (equal (kdb-web--page-id) old)
+                      (not (equal (ignore-errors (kdb-web-js "window.__kdb && window.__kdb.leaving ? 'yes' : 'no'" 2))
+                                  "yes")))
+            (sit-for 0.03))
+          t)
+    (kdb-web--wait-load old)))
 
 ;;;###autoload
+(defun kdb-web-wait-idle (&optional timeout)
+  "Wait until the page's fetch and XHR requests have been done for half a
+second, Playwright's networkidle: for a page that fills itself in after
+it loads.  Requests from before it loaded aren't seen."
+  (kdb-web--instrument)
+  (let ((quiet-since nil)
+        (timeout (or timeout kdb-web-timeout)))
+    (with-timeout (timeout (error "Requests still going after %ss" timeout))
+      (while (not (and quiet-since (> (- (float-time) quiet-since) 0.5)))
+        (if (equal (kdb-web-js "String(window.__kdb.pending)" 2) "0")
+            (setq quiet-since (or quiet-since (float-time)))
+          (setq quiet-since nil))
+        (sit-for 0.05))))
+  t)
+
 (defvar kdb-web-history nil "URLs given to `kdb-web-open' and `kdb-web-goto'.")
 
 (defun kdb-web--read-url ()
-  "A URL from the minibuffer: the one at point, or a local site, to start."
-  (read-string "URL: " (or (thing-at-point 'url t) "http://localhost:") 'kdb-web-history))
+  "A URL from the minibuffer; RET takes the one at point, or the last one.
+A bare address is completed: localhost or an IP with http://, else https://."
+  (let* ((default (or (thing-at-point 'url t) (car kdb-web-history)))
+         (url (string-trim (read-string (format-prompt "URL" default) nil 'kdb-web-history default))))
+    (kdb-web--complete-url url)))
+
+(defun kdb-web--complete-url (url)
+  "URL with a scheme: http:// for localhost and IPs, else https://."
+  (cond ((string-empty-p url) (user-error "No URL"))
+        ((string-match-p "\\`\\([a-z][a-z0-9+.-]*://\\|\\(about\\|data\\|file\\|mailto\\|javascript\\):\\)" url) url)
+        ((string-match-p "\\`\\(localhost\\|\\[::1\\]\\|[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+\\)\\(:\\|/\\|\\'\\)" url)
+         (concat "http://" url))
+        (t (concat "https://" url))))
 
 (defun kdb-web--show (name lines)
   "Show LINES (a string or a list of them) in a buffer called NAME."
@@ -152,41 +195,46 @@ most: a page that always has one going (long polling) gets on with it."
 
 (defun kdb-web-open (url &optional session show)
   "Open URL in a WebKit view, wait for it, and return its buffer's name.
-From Lisp you stay where you are; with SESSION, a Claude session's id, it
-shows beside that session.  With SHOW, as from M-x, it shows here."
+From Lisp you stay where you are, and it waits for the page; with
+SESSION, a Claude session's id, it shows beside that session.  With
+SHOW, as from M-x, it shows here and doesn't wait."
   (interactive (list (kdb-web--read-url) nil t))
   (unless (featurep 'xwidget-internal)
     (user-error "This Emacs has no WebKit (xwidgets): NEO Emacs on macOS has it"))
   (require 'xwidget)
   (save-window-excursion (xwidget-webkit-browse-url url t))
   (let ((buf (xwidget-buffer (xwidget-webkit-last-session))))
-    (cond (show (pop-to-buffer-same-window buf))
-          (session (kdb-claude-show session buf)))
-    (kdb-web--wait-ready)
+    (if show
+        (pop-to-buffer-same-window buf) ; it loads as you watch; Emacs is yours
+      (when session (kdb-claude-show session buf))
+      (kdb-web--wait-load nil))
     (buffer-name buf)))
 
 ;;;###autoload
 (defun kdb-web-goto (url)
   "Go to URL in the open page, wait for it, and return where it ended up."
   (interactive (list (kdb-web--read-url)))
-  (xwidget-webkit-goto-uri (kdb-web--session) url)
-  (kdb-web--wait-ready)
+  (let ((old (kdb-web--page-id)))
+    (xwidget-webkit-goto-uri (kdb-web--session) (kdb-web--complete-url url))
+    (kdb-web--wait-load old))
   (kdb-web-js "location.href"))
 
 ;;;###autoload
 (defun kdb-web-back ()
   "Go back a page, wait for it, and return where it is."
   (interactive)
-  (xwidget-webkit-goto-history (kdb-web--session) -1)
-  (kdb-web--wait-ready)
+  (let ((old (kdb-web--page-id)))
+    (xwidget-webkit-goto-history (kdb-web--session) -1)
+    (kdb-web--wait-load old))
   (kdb-web-js "location.href"))
 
 ;;;###autoload
 (defun kdb-web-reload ()
   "Reload the page and wait for it."
   (interactive)
-  (kdb-web-js "(location.reload(), 'reloading')")
-  (kdb-web--wait-ready)
+  (let ((old (kdb-web--page-id)))
+    (kdb-web-js "(location.reload(), 'reloading')")
+    (kdb-web--wait-load old))
   (kdb-web-js "location.href"))
 
 ;;;; Reading it
@@ -331,15 +379,16 @@ for `kdb-web-timeout' seconds, as do ACTION's own results that start with
 (defun kdb-web-click (loc)
   "Click the element LOC, once it's there, visible and enabled.
 The full sequence: pointer and mouse down and up, then click.  If that
-loads a page, wait for it."
-  (prog1 (kdb-web--act loc "e => {
+loads a page, wait for it; else return at once."
+  (let ((old (kdb-web--page-id)))
+   (prog1 (kdb-web--act loc "e => {
   e.scrollIntoView({block: 'center'});
   for (const t of ['pointerdown', 'mousedown', 'pointerup', 'mouseup'])
     e.dispatchEvent(new MouseEvent(t, {bubbles: true, cancelable: true, view: window}));
   if (e.focus) e.focus();
   e.click();
   return 'clicked'; }" nil t)
-    (kdb-web--wait-ready)))
+     (kdb-web--settle old))))
 
 ;;;###autoload
 (defun kdb-web-dblclick (loc)
@@ -401,10 +450,11 @@ keydown, keypress, input and keyup for each, as a person typing makes."
 KEYS is a key name (Enter, Tab, Escape, ArrowDown, a letter) with any of
 Control+, Shift+, Alt+, Meta+ before it.  Enter submits a field's form,
 or follows a link or button; Tab moves focus, as a browser does."
-  (prog1 (if loc
-             (kdb-web--act loc kdb-web--press-js (list keys))
-           (kdb-web-js (format "(%s)(null, %s)" kdb-web--press-js (json-encode keys))))
-    (when (member keys '("Enter")) (kdb-web--wait-ready))))
+  (let ((old (kdb-web--page-id)))
+    (prog1 (if loc
+               (kdb-web--act loc kdb-web--press-js (list keys))
+             (kdb-web-js (format "(%s)(null, %s)" kdb-web--press-js (json-encode keys))))
+      (kdb-web--settle old))))
 
 ;;;###autoload
 (defun kdb-web-select (loc option)
@@ -440,11 +490,12 @@ or follows a link or button; Tab moves focus, as a browser does."
 
 ;;;###autoload
 (defun kdb-web-submit (loc)
-  "Submit the form of the field or button LOC, and wait for the page."
-  (prog1 (kdb-web--act loc "e => {
+  "Submit the form of the field or button LOC; if a page loads, wait for it."
+  (let ((old (kdb-web--page-id)))
+    (prog1 (kdb-web--act loc "e => {
   const f = e.form || e.closest('form'); if (!f) return 'no form';
   if (f.requestSubmit) f.requestSubmit(); else f.submit(); return 'submitted'; }")
-    (kdb-web--wait-ready)))
+      (kdb-web--settle old))))
 
 ;;;###autoload
 (defun kdb-web-text (&optional loc)
@@ -452,6 +503,90 @@ or follows a link or button; Tab moves focus, as a browser does."
   (if loc
       (kdb-web--act loc "e => e.innerText || e.value || ''")
     (kdb-web-js "document.body.innerText")))
+
+;;;; Inspecting
+
+(defconst kdb-web--inspect-js "
+e => {
+  const r = e.getBoundingClientRect(), s = getComputedStyle(e), path = [];
+  for (let x = e; x && x.nodeType === 1 && path.length < 8; x = x.parentElement)
+    path.unshift(x.tagName.toLowerCase() + (x.id ? '#' + x.id : '')
+                 + (x.classList.length ? '.' + [...x.classList].slice(0, 3).join('.') : ''));
+  const attrs = [...e.attributes].filter(a => !a.name.startsWith('data-kdb'))
+    .map(a => a.name + '=\"' + a.value.slice(0, 100) + '\"');
+  const styles = ['display', 'position', 'box-sizing', 'width', 'height', 'margin', 'padding', 'border',
+    'color', 'background-color', 'font', 'line-height', 'z-index', 'opacity', 'visibility', 'overflow',
+    'flex', 'grid-template-columns', 'transform'].map(p => p + ': ' + s.getPropertyValue(p));
+  const html = e.outerHTML.replace(/ data-kdb-[a-z]+(=\"[^\"]*\")?/g, '');
+  return ['Path: ' + path.join(' > '),
+          'Box: ' + Math.round(r.x) + ',' + Math.round(r.y) + '  ' + Math.round(r.width) + 'x' + Math.round(r.height)
+            + (r.width && r.height ? '' : ' (not shown)'),
+          'Attributes: ' + (attrs.join(' ') || 'none'),
+          'Text: ' + (e.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 200),
+          'Styles:', ...styles.map(x => '  ' + x),
+          'HTML:', html.length > 3000 ? html.slice(0, 3000) + '\\n... (' + html.length + ' characters)' : html].join('\\n');
+}"
+  "Describe an element: where it is in the page, its box, attributes, text,
+computed styles and HTML.")
+
+(defconst kdb-web--pick-js "
+(() => {
+  if (window.__kdbPickCancel) window.__kdbPickCancel();
+  document.querySelectorAll('[data-kdb-picked]').forEach(e => e.removeAttribute('data-kdb-picked'));
+  window.__kdbPicked = false;
+  const style = document.createElement('style');
+  style.textContent = '[data-kdb-hover] { outline: 2px solid #e7aa4d !important; outline-offset: 1px; }';
+  document.documentElement.append(style);
+  const unhover = () => document.querySelectorAll('[data-kdb-hover]').forEach(x => x.removeAttribute('data-kdb-hover'));
+  const over = e => { unhover(); e.target.setAttribute('data-kdb-hover', ''); };
+  const stop = e => { e.preventDefault(); e.stopPropagation(); };
+  const quiet = ['mousedown', 'mouseup', 'pointerdown', 'pointerup'];
+  const pick = e => { stop(e); window.__kdbPickCancel(); e.target.setAttribute('data-kdb-picked', ''); window.__kdbPicked = true; };
+  window.__kdbPickCancel = () => {
+    document.removeEventListener('mouseover', over, true);
+    document.removeEventListener('click', pick, true);
+    for (const t of quiet) document.removeEventListener(t, stop, true);
+    unhover(); style.remove(); window.__kdbPickCancel = null;
+  };
+  document.addEventListener('mouseover', over, true);
+  for (const t of quiet) document.addEventListener(t, stop, true);
+  document.addEventListener('click', pick, true);
+  return 'picking';
+})()"
+  "Outline what the pointer is over; the next click picks it, doing nothing else.")
+
+(defun kdb-web--pick ()
+  "Let the next click in the page choose an element; its locator."
+  (kdb-web-js kdb-web--pick-js)
+  (message "Click an element in the page (C-g to stop)")
+  (let ((picked nil))
+    (unwind-protect
+        (with-timeout (120 (user-error "Nothing picked"))
+          (while (not (setq picked (equal (kdb-web-js "window.__kdbPicked ? 'yes' : 'no'" 2) "yes")))
+            (sit-for 0.1)))
+      (unless picked
+        (ignore-errors (kdb-web-js "(window.__kdbPickCancel && window.__kdbPickCancel(), 'stopped')" 2)))))
+  (message nil)
+  "[data-kdb-picked]")
+
+;;;###autoload
+(defun kdb-web-inspect (&optional loc)
+  "Inspect the element LOC: where it is in the page, its size and place,
+attributes, text, computed styles and HTML.  Hidden elements too.
+Without LOC, pick it: hovered elements are outlined, and the next click
+picks one (only that).  From M-x, empty input picks; shown in a buffer."
+  (interactive (list (let ((s (string-trim (read-string "Inspect (number, selector, text=...; RET to click one): "))))
+                       (cond ((string-empty-p s) nil)
+                             ((string-match-p "\\`[0-9]+\\'" s) (string-to-number s))
+                             (t s)))))
+  (let* ((target (or loc (kdb-web--pick)))
+         (info (kdb-web-js (format "(() => { %s const e = find(%s); return e ? (%s)(e) : 'not there'; })()"
+                                   kdb-web--find-js (json-encode target) kdb-web--inspect-js))))
+    (unless loc
+      (kdb-web-js "(document.querySelectorAll('[data-kdb-picked]').forEach(e => e.removeAttribute('data-kdb-picked')), 'ok')"))
+    (when (equal info "not there") (user-error "%s isn't there" (kdb-web--describe target)))
+    (when (called-interactively-p 'any) (kdb-web--show "*kdb-web inspect*" info))
+    info))
 
 ;;;; Waiting and checking
 
