@@ -199,6 +199,20 @@ itself shows messages as usual.  For `set-message-functions'."
 (setq package-install-upgrade-built-in t
       package-vc-register-as-project nil)
 
+;; With built-ins upgradable, Emacs 31 counts one (org, eglot, transient...)
+;; out of date by its built-in version, even with a newer copy installed:
+;; every upgrade then offers it again and "rejects" it, being current.
+(defun kdb--package-outdated-only (names)
+  "NAMES, without the packages whose installed copy is the archive's newest."
+  (seq-remove (lambda (name)
+                (let ((installed (package-get-descriptor name 'installed))
+                      (available (package-get-descriptor name 'archive)))
+                  (and installed available
+                       (not (version-list-< (package-desc-version installed)
+                                            (package-desc-version available))))))
+              names))
+(advice-add 'package--upgradeable-packages :filter-return #'kdb--package-outdated-only)
+
 ;; A new window takes its share from all those beside it, not half of one.
 (setq window-combination-resize t)
 

@@ -1117,6 +1117,21 @@
     (should-not icomplete-vertical-mode)
     (should (equal visited "a.el:1:1:x"))))
 
+;; Upgrading all offers a built-in only while its installed copy is behind
+;; the archive, not forever by its built-in version.
+(ert-deftest package-upgrades-leave-out-current-copies ()
+  (require 'package)
+  (let ((versions '((org (9 8 13) (9 8 13))            ; built-in, newer copy installed
+                    (eglot (1 26) (1 27))              ; installed, but behind
+                    (cperl-mode nil (33 0 0)))))       ; built-in only
+    (cl-letf (((symbol-function 'package-get-descriptor)
+               (lambda (name source)
+                 (when-let* ((v (funcall (if (eq source 'installed) #'cadr #'caddr)
+                                         (assq name versions))))
+                   (package-desc-create :name name :version v)))))
+      (should (equal (kdb--package-outdated-only '(org eglot cperl-mode))
+                     '(eglot cperl-mode))))))
+
 ;;; init-test.el ends here
 
 (ert-deftest config-compiles-only-stale-modules-in-the-background ()
