@@ -44,3 +44,5 @@ eat-terminfo/
 # Backups of edited files (backup-directory-alist)
 var/backup/
 claude-history-cache.eld
+agent-shell/
+eshell/alias
