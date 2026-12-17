@@ -2701,6 +2701,12 @@ Set in personal.el, e.g. (setq kdb-evil-project-list \\='(\"/path/to/project\"))
 ;; commands themselves load on first use (lisp/init-claude*.el).
 (require 'init-claude-packages)
 
+;; Web pages from Lisp, Playwright-like, where Emacs has WebKit (NEO Emacs on
+;; macOS): open, outline, click, fill (lisp/init-web.el, loaded on first use).
+(dolist (fn '(kdb-web-open kdb-web-goto kdb-web-back kdb-web-snapshot kdb-web-text
+              kdb-web-click kdb-web-fill kdb-web-submit kdb-web-wait kdb-web-js))
+  (autoload fn "init-web"))
+
 ;; Compiled code.  Interpreted, each lambda is macroexpanded again every
 ;; time it's made, and the mode line, tab bar and timers make them on
 ;; every redisplay: most of the garbage, and of each 0.5 s collection.
