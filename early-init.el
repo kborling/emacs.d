@@ -19,7 +19,12 @@
 (when kdb-neomacs-p
   (setq package-user-dir (locate-user-emacs-file "elpa-neomacs/")
         package-quickstart-file (expand-file-name "package-quickstart.el" package-user-dir)
-        server-name "neomacs"))
+        server-name "neomacs")
+  ;; A source build's launcher sets Nix libraries for it (and its WebKit);
+  ;; the programs it starts are this system's, so they don't get them.
+  (dolist (var (split-string (or (getenv "KDB_NEOMACS_ENV") "")))
+    (setenv var nil))
+  (setenv "KDB_NEOMACS_ENV" nil))
 
 ;; Maximize GC threshold during startup, restore after
 (setq gc-cons-threshold most-positive-fixnum

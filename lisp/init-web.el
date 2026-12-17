@@ -4,8 +4,8 @@
 
 ;; Test the sites you work on, from Lisp or an agent (through emacsclient),
 ;; in an xwidget WebKit view: Playwright's ways without a driver or another
-;; browser.  Where Emacs has xwidgets: NEO Emacs on macOS (WKWebView), or a
-;; GNU Emacs built --with-xwidgets.
+;; browser.  Where Emacs has xwidgets: NEO Emacs on macOS (WKWebView) or built
+;; with webview on Linux (WPE), or a GNU Emacs built --with-xwidgets.
 ;;
 ;; Elements are found by a number from `kdb-web-snapshot', a CSS selector,
 ;; or text=Sign in, label=Email, placeholder=Search, role=button[name="Save"].
@@ -62,7 +62,7 @@ Bound around answering a page's right-click menu.")
 (defun kdb-web--session ()
   "The WebKit view the commands act on: the last one opened."
   (unless (featurep 'xwidget-internal)
-    (user-error "This Emacs has no WebKit (xwidgets): NEO Emacs on macOS has it"))
+    (user-error "This Emacs has no WebKit (xwidgets): NEO Emacs on macOS has it, and on Linux built with webview"))
   (require 'xwidget)
   (or kdb-web--page
       (xwidget-webkit-last-session)
@@ -312,7 +312,7 @@ the page offers Inspect element and Copy locator (shift+right-click, or
 a page's own right-click menu, comes first)."
   (interactive (list (kdb-web--read-url) nil t))
   (unless (featurep 'xwidget-internal)
-    (user-error "This Emacs has no WebKit (xwidgets): NEO Emacs on macOS has it"))
+    (user-error "This Emacs has no WebKit (xwidgets): NEO Emacs on macOS has it, and on Linux built with webview"))
   (require 'xwidget)
   (save-window-excursion (xwidget-webkit-browse-url url t))
   (kdb-web--watch-start)
@@ -337,7 +337,9 @@ a page's own right-click menu, comes first)."
   "Go back a page, wait for it, and return where it is."
   (interactive)
   (let ((old (kdb-web--page-id)))
-    (xwidget-webkit-goto-history (kdb-web--session) -1)
+    (if (fboundp 'xwidget-webkit-goto-history)
+        (xwidget-webkit-goto-history (kdb-web--session) -1)
+      (kdb-web-js "history.back()"))      ; neomacs on Linux lacks it
     (kdb-web--wait-load old))
   (kdb-web-js "location.href"))
 
