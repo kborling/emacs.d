@@ -140,6 +140,30 @@ setTimeout(() => { const d = document.createElement('div'); d.id = 'later'; d.te
             (kdb-web-js "(document.getElementById('save').click(), 'clicked')")
             (should (string-match-p "^Path: .*button#save$" (kdb-web-inspect "[data-kdb-picked]")))
             (should (equal (kdb-web-text "#out") "yes"))          ; the pick ran no handler
+;; Right-click: an Inspect element menu; choosing it shows the element.
+            (kdb-web-js "(document.getElementById('email').dispatchEvent(new MouseEvent('contextmenu',
+  {bubbles: true, cancelable: true, clientX: 40, clientY: 40})), 'right-clicked')")
+            (should (equal (kdb-web-js "document.getElementById('kdb-menu').textContent") "Inspect element"))
+            (kdb-web-js "(document.getElementById('kdb-menu').dispatchEvent(new MouseEvent('mousedown',
+  {bubbles: true, cancelable: true})), 'chosen')")
+            (should (equal (kdb-web-js "document.getElementById('kdb-menu') ? 'open' : 'closed'") "closed"))
+            (let ((shown (generate-new-buffer " page")))
+              (cl-letf (((symbol-function 'xwidget-webkit-last-session) (lambda () 'xw))
+                        ((symbol-function 'xwidget-buffer) (lambda (_) shown)))
+                (save-window-excursion
+                  (set-window-buffer (selected-window) shown)
+                  (when (get-buffer "*kdb-web inspect*") (kill-buffer "*kdb-web inspect*"))
+                  (unwind-protect
+                      (progn (provide 'xwidget-internal) (kdb-web--watch))
+                    (setq features (delq 'xwidget-internal features)))
+                  (with-timeout (5 (error "Not inspected"))
+                    (while (not (get-buffer "*kdb-web inspect*")) (sit-for 0.05)))
+                  (with-current-buffer "*kdb-web inspect*"
+                    (should (string-match-p "^Path: html > body > input#email$" (buffer-string))))))
+              (kill-buffer shown))
+            ;; Shift+right-click is the browser's own menu.
+            (should (equal (kdb-web-js "document.getElementById('email').dispatchEvent(new MouseEvent('contextmenu',
+  {bubbles: true, cancelable: true, shiftKey: true})) ? 'browser menu' : 'ours'") "browser menu"))
             ;; Enter in a field submits its form, as a browser's does.
             (kdb-web-fill "label=Item" "widget")
             (kdb-web-press "Enter" "label=Item")

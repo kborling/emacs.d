@@ -109,6 +109,27 @@ numbers come back as they are."
   addEventListener('pagehide', () => { k.leaving = true; });
   // Back to a page from the back/forward cache: here again, its state kept.
   addEventListener('pageshow', () => { k.leaving = false; });
+  // Right-click: an Inspect element menu (shift: the browser's own).
+  addEventListener('contextmenu', e => {
+    if (e.shiftKey) return;
+    e.preventDefault();
+    document.querySelectorAll('[data-kdb-picked]').forEach(x => x.removeAttribute('data-kdb-picked'));
+    e.target.setAttribute('data-kdb-picked', '');
+    const old = document.getElementById('kdb-menu'); if (old) old.remove();
+    const m = document.createElement('div');
+    m.id = 'kdb-menu';
+    m.textContent = 'Inspect element';
+    m.style.cssText = 'position: fixed; z-index: 2147483647; left: ' + e.clientX + 'px; top: ' + e.clientY + 'px;'
+      + 'background: #fff; color: #222; font: 13px -apple-system, sans-serif; padding: 6px 14px; cursor: default;'
+      + 'border: 1px solid #bbb; border-radius: 6px; box-shadow: 0 4px 12px rgba(0, 0, 0, .2)';
+    const close = ev => {
+      if (ev && ev.target === m) return;
+      m.remove(); removeEventListener('mousedown', close, true); removeEventListener('keydown', close, true);
+    };
+    m.addEventListener('mousedown', ev => { ev.preventDefault(); ev.stopPropagation(); k.inspect = true; close(); });
+    document.documentElement.append(m);
+    setTimeout(() => { addEventListener('mousedown', close, true); addEventListener('keydown', close, true); });
+  }, true);
   window.alert = m => { keep(k.dialogs, 'alert: ' + m); };
   window.confirm = m => { keep(k.dialogs, 'confirm (' + (k.accept ? 'accepted' : 'dismissed') + '): ' + m); return k.accept; };
   window.prompt = (m, d) => { keep(k.dialogs, 'prompt (' + (k.accept ? 'accepted' : 'dismissed') + '): ' + m); return k.accept ? (d || '') : null; };
@@ -197,12 +218,14 @@ A bare address is completed: localhost or an IP with http://, else https://."
   "Open URL in a WebKit view, wait for it, and return its buffer's name.
 From Lisp you stay where you are, and it waits for the page; with
 SESSION, a Claude session's id, it shows beside that session.  With
-SHOW, as from M-x, it shows here and doesn't wait."
+SHOW, as from M-x, it shows here and doesn't wait.  Right-clicking in
+the page offers Inspect element (shift+right-click: WebKit's menu)."
   (interactive (list (kdb-web--read-url) nil t))
   (unless (featurep 'xwidget-internal)
     (user-error "This Emacs has no WebKit (xwidgets): NEO Emacs on macOS has it"))
   (require 'xwidget)
   (save-window-excursion (xwidget-webkit-browse-url url t))
+  (kdb-web--watch-start)
   (let ((buf (xwidget-buffer (xwidget-webkit-last-session))))
     (if show
         (pop-to-buffer-same-window buf) ; it loads as you watch; Emacs is yours
@@ -587,6 +610,44 @@ picks one (only that).  From M-x, empty input picks; shown in a buffer."
     (when (equal info "not there") (user-error "%s isn't there" (kdb-web--describe target)))
     (when (called-interactively-p 'any) (kdb-web--show "*kdb-web inspect*" info))
     info))
+
+;;;; Right-click: Inspect element
+
+(defconst kdb-web--watch-js
+  "window.__kdb ? (window.__kdb.inspect ? (window.__kdb.inspect = false, 'inspect') : 'ok')
+  : (document.readyState === 'complete' && location.href !== 'about:blank' ? 'install' : 'wait')"
+  "What the watch asks a page: is Inspect element asked for, or is its menu
+still to be put in.")
+
+(defvar kdb-web--watch-timer nil
+  "Twice a second while a page shows: `kdb-web--watch'.")
+
+(defun kdb-web--watch ()
+  "Give the page showing its right-click menu, and inspect what it asks.
+A page can't call Emacs: Emacs asks it, without waiting for the answer.
+Stops once no page is left."
+  (let ((xw (and (featurep 'xwidget-internal) (ignore-errors (xwidget-webkit-last-session)))))
+    (cond ((not (and xw (buffer-live-p (xwidget-buffer xw))))
+           (when (timerp kdb-web--watch-timer) (cancel-timer kdb-web--watch-timer))
+           (setq kdb-web--watch-timer nil))
+          ((get-buffer-window (xwidget-buffer xw) t)
+           (xwidget-webkit-execute-script
+            xw (format "(function () { return (%s); })()" kdb-web--watch-js)
+            (lambda (answer)
+              (pcase answer
+                ("install" (xwidget-webkit-execute-script
+                            xw (format "(%s)(%s)" kdb-web--instrument-js (if kdb-web-accept-dialogs "true" "false"))))
+                ;; Not from inside the page's callback: the inspection waits on it.
+                ("inspect" (run-at-time 0 nil #'kdb-web--inspect-picked)))))))))
+
+(defun kdb-web--inspect-picked ()
+  "Show what the right-click menu's Inspect element was asked for."
+  (kdb-web--show "*kdb-web inspect*" (kdb-web-inspect "[data-kdb-picked]")))
+
+(defun kdb-web--watch-start ()
+  "Start `kdb-web--watch', once."
+  (unless (timerp kdb-web--watch-timer)
+    (setq kdb-web--watch-timer (run-with-timer 0.5 0.5 #'kdb-web--watch))))
 
 ;;;; Waiting and checking
 
