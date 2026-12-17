@@ -27,6 +27,11 @@
 ;; `kdb-web-network', `kdb-web-dialogs').  Clicks and typing are
 ;; JavaScript's: a page can tell them from a person's (event.isTrusted).
 ;; Not here: file uploads, iframes' insides, several tabs, network mocking.
+;;
+;; By hand: right-clicking a page offers Inspect element (as
+;; `kdb-web-inspect') and Copy locator (as `kdb-web-locator': the locator
+;; a test would use, onto the kill ring).  Shift+right-click is WebKit's
+;; own menu, and a page with its own right-click menu keeps it.
 
 ;;; Code:
 
@@ -50,13 +55,48 @@ Playwright dismisses them.  Either way they're kept for
 
 ;;;; The page
 
+(defvar kdb-web--page nil
+  "When non-nil, the WebKit view the commands act on, not the last one.
+Bound around answering a page's right-click menu.")
+
 (defun kdb-web--session ()
   "The WebKit view the commands act on: the last one opened."
   (unless (featurep 'xwidget-internal)
     (user-error "This Emacs has no WebKit (xwidgets): NEO Emacs on macOS has it"))
   (require 'xwidget)
-  (or (xwidget-webkit-last-session)
+  (or kdb-web--page
+      (xwidget-webkit-last-session)
       (user-error "No web page open: (kdb-web-open URL) first")))
+
+;;;; Waiting
+
+(defvar kdb-web--held nil
+  "Input read while waiting on a page, newest first: given back after.")
+
+(defun kdb-web--pause (seconds)
+  "Wait up to SECONDS for the page, letting its answers and timers in.
+A page's answers come as events (xwidget-event, a special event), so the
+wait reads events: `read-event' handles those itself, runs timers (so
+`with-timeout' works) and returns anything else, which is held for after
+in `kdb-web--held'.  Not `sit-for': with input waiting it returns at once,
+reading nothing and running no timer, so a loop on it spun forever as
+soon as a key was pressed during a wait."
+  (if noninteractive
+      (sleep-for seconds)               ; in batch: process output, no input
+    (let ((event (let ((input-method-function nil))
+                   (read-event nil nil seconds))))
+      (when event (push event kdb-web--held)))))
+
+(defun kdb-web--give-back ()
+  "Give back the input held while waiting, in order, to be read next."
+  (when kdb-web--held
+    (setq unread-command-events (append (nreverse kdb-web--held) unread-command-events)
+          kdb-web--held nil)))
+
+(defmacro kdb-web--waiting (&rest body)
+  "Run BODY, which waits with `kdb-web--pause'; give back held input after."
+  (declare (indent 0) (debug t))
+  `(unwind-protect (progn ,@body) (kdb-web--give-back)))
 
 (defun kdb-web-js (expr &optional timeout)
   "Evaluate JavaScript EXPR in the page and return its value.
@@ -67,15 +107,15 @@ numbers come back as they are."
     (xwidget-webkit-execute-script
      xw (format "(function () { return (%s); })()" expr)
      (lambda (value) (setq box (list value))))
-    ;; The result arrives as an event: reading input lets it in.
-    (with-timeout ((or timeout kdb-web-timeout)
-                   (error "The page didn't answer within %ss" (or timeout kdb-web-timeout)))
-      (while (not box) (sit-for 0.01)))
+    (kdb-web--waiting
+      (with-timeout ((or timeout kdb-web-timeout)
+                     (error "The page didn't answer within %ss" (or timeout kdb-web-timeout)))
+        (while (not box) (kdb-web--pause 0.01))))
     (car box)))
 
 (defconst kdb-web--instrument-js "
 (accept => {
-  if (window.__kdb) { window.__kdb.accept = accept; return 'watching'; }
+  if (window.__kdb) { window.__kdb.accept = accept; %s; return 'watching'; }
   const k = window.__kdb = {console: [], errors: [], requests: [], dialogs: [], pending: 0, accept};
   const keep = (list, item) => { list.push(item); if (list.length > 500) list.shift(); };
   const show = x => { try { return typeof x === 'string' ? x : JSON.stringify(x); } catch (e) { return String(x); } };
@@ -109,37 +149,80 @@ numbers come back as they are."
   addEventListener('pagehide', () => { k.leaving = true; });
   // Back to a page from the back/forward cache: here again, its state kept.
   addEventListener('pageshow', () => { k.leaving = false; });
-  // Right-click: an Inspect element menu (shift: the browser's own).
-  addEventListener('contextmenu', e => {
-    if (e.shiftKey) return;
-    e.preventDefault();
-    document.querySelectorAll('[data-kdb-picked]').forEach(x => x.removeAttribute('data-kdb-picked'));
-    e.target.setAttribute('data-kdb-picked', '');
-    const old = document.getElementById('kdb-menu'); if (old) old.remove();
-    const m = document.createElement('div');
-    m.id = 'kdb-menu';
-    m.textContent = 'Inspect element';
-    m.style.cssText = 'position: fixed; z-index: 2147483647; left: ' + e.clientX + 'px; top: ' + e.clientY + 'px;'
-      + 'background: #fff; color: #222; font: 13px -apple-system, sans-serif; padding: 6px 14px; cursor: default;'
-      + 'border: 1px solid #bbb; border-radius: 6px; box-shadow: 0 4px 12px rgba(0, 0, 0, .2)';
-    const close = ev => {
-      if (ev && ev.target === m) return;
-      m.remove(); removeEventListener('mousedown', close, true); removeEventListener('keydown', close, true);
-    };
-    m.addEventListener('mousedown', ev => { ev.preventDefault(); ev.stopPropagation(); k.inspect = true; close(); });
-    document.documentElement.append(m);
-    setTimeout(() => { addEventListener('mousedown', close, true); addEventListener('keydown', close, true); });
-  }, true);
+  %s;
   window.alert = m => { keep(k.dialogs, 'alert: ' + m); };
   window.confirm = m => { keep(k.dialogs, 'confirm (' + (k.accept ? 'accepted' : 'dismissed') + '): ' + m); return k.accept; };
   window.prompt = (m, d) => { keep(k.dialogs, 'prompt (' + (k.accept ? 'accepted' : 'dismissed') + '): ' + m); return k.accept ? (d || '') : null; };
   return 'installed';
 })"
-  "Keep the page's console, errors, fetch/XHR requests and dialogs.")
+  "Keep the page's console, errors, fetch/XHR requests and dialogs, once;
+each %s is where `kdb-web--menu-js' goes, put in or brought up to date.")
+
+(defconst kdb-web--menu-version 2
+  "Raise it when `kdb-web--menu-js' changes: open pages then take the new one.")
+
+(defconst kdb-web--menu-js "
+(() => {
+  const V = %d, k = window.__kdb;
+  if (window.__kdbMenu && window.__kdbMenu.version === V) return;
+  if (window.__kdbMenu) window.__kdbMenu.off();
+  let m = null;
+  const close = ev => {
+    if (!m || (ev && ev.target && m.contains(ev.target))) return;
+    m.remove(); m = null;
+    for (const t of ['mousedown', 'keydown', 'scroll']) removeEventListener(t, close, true);
+    removeEventListener('resize', close); removeEventListener('blur', close);
+  };
+  // Right-click: our menu, unless shift is held (the browser's own) or the
+  // page made its own: this runs after the page's handlers (bubbling, on
+  // window), so their preventDefault() is seen.
+  const open = e => {
+    if (e.shiftKey || e.defaultPrevented || !(e.target instanceof Element)) return;
+    e.preventDefault();
+    if (m && m.contains(e.target)) return;
+    close();
+    document.querySelectorAll('[data-kdb-picked]').forEach(x => x.removeAttribute('data-kdb-picked'));
+    e.target.setAttribute('data-kdb-picked', '');
+    m = document.createElement('div');
+    m.id = 'kdb-menu';
+    m.style.cssText = 'position: fixed; z-index: 2147483647; left: 0; top: 0; padding: 4px 0; cursor: default;'
+      + 'background: #fff; color: #222; font: 13px -apple-system, sans-serif; text-align: left;'
+      + 'border: 1px solid #bbb; border-radius: 6px; box-shadow: 0 4px 12px rgba(0, 0, 0, .2)';
+    for (const [ask, label] of [['inspect', 'Inspect element'], ['locator', 'Copy locator']]) {
+      const item = document.createElement('div');
+      item.textContent = label;
+      item.dataset.kdbAsk = ask;
+      item.style.cssText = 'padding: 4px 14px; white-space: nowrap';
+      item.onmouseenter = () => { item.style.background = '#e7aa4d'; };
+      item.onmouseleave = () => { item.style.background = ''; };
+      item.addEventListener('mousedown', ev => { ev.preventDefault(); ev.stopPropagation(); k.ask = ask; close(); });
+      m.append(item);
+    }
+    document.documentElement.append(m);
+    // Where it was clicked, kept inside the window.
+    const r = m.getBoundingClientRect();
+    m.style.left = Math.max(0, Math.min(e.clientX, innerWidth - r.width - 4)) + 'px';
+    m.style.top = Math.max(0, Math.min(e.clientY, innerHeight - r.height - 4)) + 'px';
+    setTimeout(() => {
+      for (const t of ['mousedown', 'keydown', 'scroll']) addEventListener(t, close, true);
+      addEventListener('resize', close); addEventListener('blur', close);
+    });
+  };
+  addEventListener('contextmenu', open);
+  window.__kdbMenu = {version: V, off: () => { close(); removeEventListener('contextmenu', open); }};
+})()"
+  "The page's right-click menu: Inspect element and Copy locator.
+Choosing one sets __kdb.ask, which `kdb-web--watch' picks up.")
+
+(defun kdb-web--instrument-script ()
+  "JavaScript putting in `kdb-web--instrument-js', with the menu."
+  (let ((menu (format kdb-web--menu-js kdb-web--menu-version)))
+    (format "(%s)(%s)" (format kdb-web--instrument-js menu menu)
+            (if kdb-web-accept-dialogs "true" "false"))))
 
 (defun kdb-web--instrument ()
   "Start keeping the page's console, errors, requests and dialogs, once."
-  (kdb-web-js (format "(%s)(%s)" kdb-web--instrument-js (if kdb-web-accept-dialogs "true" "false"))))
+  (kdb-web-js (kdb-web--instrument-script)))
 
 (defun kdb-web--page-id ()
   "This document's id, its time origin: loading a page changes it."
@@ -150,25 +233,27 @@ numbers come back as they are."
 A move within the page (history.pushState, a #hash) keeps its id: if
 the page isn't being left, a second on it is taken as that."
   (let ((start (float-time)))
-    (with-timeout (kdb-web-timeout (error "The page didn't load within %ss" kdb-web-timeout))
-      (while (not (let ((id (kdb-web--page-id))
-                        (state (ignore-errors
-                                 (kdb-web-js "location.href === 'about:blank' ? 'blank'
+    (kdb-web--waiting
+      (with-timeout (kdb-web-timeout (error "The page didn't load within %ss" kdb-web-timeout))
+        (while (not (let ((id (kdb-web--page-id))
+                          (state (ignore-errors
+                                   (kdb-web-js "location.href === 'about:blank' ? 'blank'
   : (window.__kdb && window.__kdb.leaving ? 'leaving ' : '') + document.readyState" 2))))
-                    (and id (equal state "complete")
-                         (or (not (equal id old)) (> (- (float-time) start) 1)))))
-        (sit-for 0.03))))
+                      (and id (equal state "complete")
+                           (or (not (equal id old)) (> (- (float-time) start) 1)))))
+          (kdb-web--pause 0.03)))))
   (kdb-web--instrument))
 
 (defun kdb-web--settle (old)
   "After an action on page OLD: if it set off loading another, wait for that.
 As Playwright's actions do; one that loads nothing returns at once."
-  (when (with-timeout (0.25 nil)
-          (while (and (equal (kdb-web--page-id) old)
-                      (not (equal (ignore-errors (kdb-web-js "window.__kdb && window.__kdb.leaving ? 'yes' : 'no'" 2))
-                                  "yes")))
-            (sit-for 0.03))
-          t)
+  (when (kdb-web--waiting
+          (with-timeout (0.25 nil)
+            (while (and (equal (kdb-web--page-id) old)
+                        (not (equal (ignore-errors (kdb-web-js "window.__kdb && window.__kdb.leaving ? 'yes' : 'no'" 2))
+                                    "yes")))
+              (kdb-web--pause 0.03))
+            t))
     (kdb-web--wait-load old)))
 
 ;;;###autoload
@@ -179,12 +264,13 @@ it loads.  Requests from before it loaded aren't seen."
   (kdb-web--instrument)
   (let ((quiet-since nil)
         (timeout (or timeout kdb-web-timeout)))
-    (with-timeout (timeout (error "Requests still going after %ss" timeout))
-      (while (not (and quiet-since (> (- (float-time) quiet-since) 0.5)))
-        (if (equal (kdb-web-js "String(window.__kdb.pending)" 2) "0")
-            (setq quiet-since (or quiet-since (float-time)))
-          (setq quiet-since nil))
-        (sit-for 0.05))))
+    (kdb-web--waiting
+      (with-timeout (timeout (error "Requests still going after %ss" timeout))
+        (while (not (and quiet-since (> (- (float-time) quiet-since) 0.5)))
+          (if (equal (kdb-web-js "String(window.__kdb.pending)" 2) "0")
+              (setq quiet-since (or quiet-since (float-time)))
+            (setq quiet-since nil))
+          (kdb-web--pause 0.05)))))
   t)
 
 (defvar kdb-web-history nil "URLs given to `kdb-web-open' and `kdb-web-goto'.")
@@ -219,7 +305,8 @@ A bare address is completed: localhost or an IP with http://, else https://."
 From Lisp you stay where you are, and it waits for the page; with
 SESSION, a Claude session's id, it shows beside that session.  With
 SHOW, as from M-x, it shows here and doesn't wait.  Right-clicking in
-the page offers Inspect element (shift+right-click: WebKit's menu)."
+the page offers Inspect element and Copy locator (shift+right-click, or
+a page's own right-click menu, comes first)."
   (interactive (list (kdb-web--read-url) nil t))
   (unless (featurep 'xwidget-internal)
     (user-error "This Emacs has no WebKit (xwidgets): NEO Emacs on macOS has it"))
@@ -315,14 +402,19 @@ From M-x, in a buffer."
 (defconst kdb-web--find-js "
 const shown = e => { const r = e.getBoundingClientRect(), s = getComputedStyle(e);
   return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; };
-const words = s => (s || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+const plain = s => (s || '').replace(/\\s+/g, ' ').trim();
+const words = s => plain(s).toLowerCase();
 const roleOf = e => e.getAttribute('role') || ({A: e.hasAttribute('href') ? 'link' : '', BUTTON: 'button',
   SELECT: 'combobox', TEXTAREA: 'textbox', H1: 'heading', H2: 'heading', H3: 'heading', H4: 'heading',
   IMG: 'img', LI: 'listitem', NAV: 'navigation', MAIN: 'main', FORM: 'form', DIALOG: 'dialog'})[e.tagName]
   || (e.tagName === 'INPUT' ? ({checkbox: 'checkbox', radio: 'radio', submit: 'button', button: 'button',
        reset: 'button', range: 'slider', search: 'searchbox'})[e.type] || 'textbox' : '');
-const nameOf = e => words(e.getAttribute('aria-label') || (e.labels && e.labels[0] && e.labels[0].innerText)
+const nameText = e => plain(e.getAttribute('aria-label') || (e.labels && e.labels[0] && e.labels[0].innerText)
   || e.innerText || e.alt || e.title || (/^(submit|button|reset)$/.test(e.type) ? e.value : '') || e.placeholder);
+const nameOf = e => nameText(e).toLowerCase();
+const isField = e => /^(INPUT|TEXTAREA|SELECT)$/.test(e.tagName) || e.isContentEditable;
+const labelText = e => plain(e.getAttribute('aria-label')
+  || (e.labels && [...e.labels].map(l => l.innerText).join(' ')) || e.placeholder || e.title);
 const find = loc => {
   if (typeof loc === 'number') return document.querySelector('[data-kdb-ref=\"' + loc + '\"]');
   const m = /^(text|label|placeholder|role)=([\\s\\S]*)$/.exec(loc);
@@ -330,9 +422,8 @@ const find = loc => {
   const how = m[1], want = words(m[2].replace(/^\"(.*)\"$/, '$1'));
   const all = [...document.querySelectorAll('body *')].filter(shown);
   if (how === 'label' || how === 'placeholder') {
-    const fields = all.filter(e => /^(INPUT|TEXTAREA|SELECT)$/.test(e.tagName) || e.isContentEditable);
-    const has = e => how === 'placeholder' ? words(e.placeholder) : words(e.getAttribute('aria-label')
-      || (e.labels && [...e.labels].map(l => l.innerText).join(' ')) || e.placeholder || e.title);
+    const fields = all.filter(isField);
+    const has = e => how === 'placeholder' ? words(e.placeholder) : labelText(e).toLowerCase();
     return fields.find(e => has(e) === want) || fields.find(e => has(e).includes(want));
   }
   if (how === 'role') {
@@ -349,6 +440,40 @@ const find = loc => {
 };"
   "find(LOC): the element a snapshot number, CSS selector or text=, label=,
 placeholder=, role= locator names.")
+
+(defconst kdb-web--locator-js "
+const locate = e => {
+  const ok = s => s && s.length <= 60 && !/[\"\\]]/.test(s);
+  const q = s => '\"' + s.replace(/[\"\\\\]/g, '\\\\$&') + '\"';
+  const unique = id => document.querySelectorAll('#' + CSS.escape(id)).length === 1;
+  const tries = [];
+  for (const a of ['data-testid', 'data-test-id', 'data-test', 'data-cy'])
+    if (e.hasAttribute(a)) tries.push('[' + a + '=' + q(e.getAttribute(a)) + ']');
+  if (isField(e)) {
+    // label= only for a label of its own, not the placeholder label= also matches.
+    const own = plain(e.getAttribute('aria-label') || (e.labels && [...e.labels].map(l => l.innerText).join(' ')));
+    if (ok(own)) tries.push('label=' + own);
+    if (ok(plain(e.placeholder))) tries.push('placeholder=' + plain(e.placeholder));
+  }
+  const role = roleOf(e), name = nameText(e);
+  if (role && ok(name)) tries.push('role=' + role + '[name=\"' + name + '\"]');
+  if (!isField(e) && ok(plain(e.innerText))) tries.push('text=' + plain(e.innerText));
+  if (e.id && unique(e.id)) tries.push('#' + CSS.escape(e.id));
+  const hit = tries.find(t => { try { return find(t) === e; } catch (x) { return false; } });
+  if (hit) return hit;
+  // Else a CSS path by position, from the nearest unique id or from body.
+  const steps = [];
+  for (let x = e; x && x.nodeType === 1; x = x.parentElement) {
+    if (x.id && unique(x.id)) { steps.unshift('#' + CSS.escape(x.id)); break; }
+    if (x === document.body || !x.parentElement) { steps.unshift(x.tagName.toLowerCase()); break; }
+    const same = [...x.parentElement.children].filter(c => c.tagName === x.tagName);
+    steps.unshift(x.tagName.toLowerCase() + (same.length > 1 ? ':nth-of-type(' + (same.indexOf(x) + 1) + ')' : ''));
+  }
+  return steps.join(' > ');
+};"
+  "locate(E): the plainest locator that finds element E, as a test would
+write it: a test id, label=, placeholder=, role=, text=, #id, else a CSS
+path.  Needs `kdb-web--find-js' before it.")
 
 (defun kdb-web--describe (loc)
   "LOC as a message names it."
@@ -367,11 +492,12 @@ for `kdb-web-timeout' seconds, as do ACTION's own results that start with
                         (mapconcat (lambda (a) (concat ", " (json-encode a))) args "")))
         (deadline (+ (float-time) kdb-web-timeout))
         result)
-    (while (progn (setq result (kdb-web-js script 5))
-                  (and (stringp result) (string-prefix-p "!" result)))
-      (when (> (float-time) deadline)
-        (error "%s: %s after %ss" (kdb-web--describe loc) (substring result 1) kdb-web-timeout))
-      (sit-for 0.1))
+    (kdb-web--waiting
+      (while (progn (setq result (kdb-web-js script 5))
+                    (and (stringp result) (string-prefix-p "!" result)))
+        (when (> (float-time) deadline)
+          (error "%s: %s after %ss" (kdb-web--describe loc) (substring result 1) kdb-web-timeout))
+        (kdb-web--pause 0.1)))
     result))
 
 (defconst kdb-web--press-js "
@@ -542,6 +668,7 @@ e => {
     'flex', 'grid-template-columns', 'transform'].map(p => p + ': ' + s.getPropertyValue(p));
   const html = e.outerHTML.replace(/ data-kdb-[a-z]+(=\"[^\"]*\")?/g, '');
   return ['Path: ' + path.join(' > '),
+          'Locator: ' + locate(e),
           'Box: ' + Math.round(r.x) + ',' + Math.round(r.y) + '  ' + Math.round(r.width) + 'x' + Math.round(r.height)
             + (r.width && r.height ? '' : ' (not shown)'),
           'Attributes: ' + (attrs.join(' ') || 'none'),
@@ -549,8 +676,8 @@ e => {
           'Styles:', ...styles.map(x => '  ' + x),
           'HTML:', html.length > 3000 ? html.slice(0, 3000) + '\\n... (' + html.length + ' characters)' : html].join('\\n');
 }"
-  "Describe an element: where it is in the page, its box, attributes, text,
-computed styles and HTML.")
+  "Describe an element: where it is in the page, a locator for it, its box,
+attributes, text, computed styles and HTML.  Needs `kdb-web--locator-js'.")
 
 (defconst kdb-web--pick-js "
 (() => {
@@ -584,9 +711,10 @@ computed styles and HTML.")
   (message "Click an element in the page (C-g to stop)")
   (let ((picked nil))
     (unwind-protect
-        (with-timeout (120 (user-error "Nothing picked"))
-          (while (not (setq picked (equal (kdb-web-js "window.__kdbPicked ? 'yes' : 'no'" 2) "yes")))
-            (sit-for 0.1)))
+        (kdb-web--waiting
+          (with-timeout (120 (user-error "Nothing picked"))
+            (while (not (setq picked (equal (kdb-web-js "window.__kdbPicked ? 'yes' : 'no'" 2) "yes")))
+              (kdb-web--pause 0.1))))
       (unless picked
         (ignore-errors (kdb-web-js "(window.__kdbPickCancel && window.__kdbPickCancel(), 'stopped')" 2)))))
   (message nil)
@@ -603,46 +731,109 @@ picks one (only that).  From M-x, empty input picks; shown in a buffer."
                              ((string-match-p "\\`[0-9]+\\'" s) (string-to-number s))
                              (t s)))))
   (let* ((target (or loc (kdb-web--pick)))
-         (info (kdb-web-js (format "(() => { %s const e = find(%s); return e ? (%s)(e) : 'not there'; })()"
-                                   kdb-web--find-js (json-encode target) kdb-web--inspect-js))))
-    (unless loc
-      (kdb-web-js "(document.querySelectorAll('[data-kdb-picked]').forEach(e => e.removeAttribute('data-kdb-picked')), 'ok')"))
-    (when (equal info "not there") (user-error "%s isn't there" (kdb-web--describe target)))
+         (info (kdb-web--on-element target kdb-web--inspect-js)))
     (when (called-interactively-p 'any) (kdb-web--show "*kdb-web inspect*" info))
     info))
 
-;;;; Right-click: Inspect element
+;;;###autoload
+(defun kdb-web-locator (loc)
+  "A locator for the element LOC as a test would write it, one that keeps
+working: a test id, label=, placeholder=, role=...[name=...], text=, #id,
+else a CSS path.  For a snapshot number, say, or what was right-clicked."
+  (kdb-web--on-element loc "locate"))
+
+(defun kdb-web--on-element (loc fn)
+  "Call JavaScript function FN on the element LOC, shown or not, and return
+what it gives.  The mark a pick or right-click left (data-kdb-picked) is
+taken off after."
+  (let ((value (kdb-web-js (format "(() => { %s %s const e = find(%s); return e ? (%s)(e) : '!not there'; })()"
+                                   kdb-web--find-js kdb-web--locator-js (json-encode loc) fn))))
+    (when (equal loc "[data-kdb-picked]")
+      (kdb-web-js "(document.querySelectorAll('[data-kdb-picked]').forEach(e => e.removeAttribute('data-kdb-picked')), 'ok')"))
+    (when (equal value "!not there") (user-error "%s isn't there" (kdb-web--describe loc)))
+    value))
+
+;;;; Pages set up as they load, and their right-click menu
+
+(defvar kdb-web--pages nil
+  "WebKit views seen loading a page: those `kdb-web--watch' asks.")
+
+(defun kdb-web--live-p (xw)
+  "Non-nil if WebKit view XW's buffer is still there."
+  (ignore-errors (buffer-live-p (xwidget-buffer xw))))
+
+(defun kdb-web--on-load (xw type &rest _)
+  "Set up the page WebKit view XW has loaded (TYPE load-changed, finished).
+After `xwidget-webkit-callback', so for every view, shown or not, opened
+from here or not: its console and requests are kept, and right-clicking
+it gives our menu, without waiting for a kdb-web command or the watch.
+\(Setting up as the load commits is no earlier: WKWebView runs the
+page's own scripts first.)"
+  (when (and (eq type 'load-changed)
+             (equal (nth 3 last-input-event) "load-finished")
+             (kdb-web--live-p xw))
+    (unless (memq xw kdb-web--pages) (push xw kdb-web--pages))
+    (xwidget-webkit-execute-script
+     xw (format "location.href === 'about:blank' ? 'blank' : %s" (kdb-web--instrument-script)))
+    (kdb-web--watch-start)))
+
+(with-eval-after-load 'xwidget
+  (advice-add 'xwidget-webkit-callback :after #'kdb-web--on-load))
 
 (defconst kdb-web--watch-js
-  "window.__kdb ? (window.__kdb.inspect ? (window.__kdb.inspect = false, 'inspect') : 'ok')
-  : (document.readyState === 'complete' && location.href !== 'about:blank' ? 'install' : 'wait')"
-  "What the watch asks a page: is Inspect element asked for, or is its menu
-still to be put in.")
+  "!window.__kdb ? (document.readyState === 'complete' && location.href !== 'about:blank' ? 'install' : 'wait')
+  : window.__kdb.ask ? (a => (window.__kdb.ask = null, a))(window.__kdb.ask) : 'ok'"
+  "What the watch asks a page: was its menu used (inspect, locator), or is
+it still to be set up (a page from before this file was loaded).")
 
 (defvar kdb-web--watch-timer nil
-  "Twice a second while a page shows: `kdb-web--watch'.")
+  "Twice a second while a page is open: `kdb-web--watch'.")
+
+(defvar kdb-web--answering nil
+  "Non-nil while a menu's choice is being answered: the watch waits.")
+
+(defun kdb-web--watched ()
+  "The open pages to ask: those seen loading, and the last one opened."
+  (setq kdb-web--pages (seq-filter #'kdb-web--live-p kdb-web--pages))
+  (let ((last (and (featurep 'xwidget-internal) (ignore-errors (xwidget-webkit-last-session)))))
+    (if (and last (kdb-web--live-p last) (not (memq last kdb-web--pages)))
+        (cons last kdb-web--pages)
+      kdb-web--pages)))
 
 (defun kdb-web--watch ()
-  "Give the page showing its right-click menu, and inspect what it asks.
+  "Ask each page showing whether its right-click menu was used.
 A page can't call Emacs: Emacs asks it, without waiting for the answer.
 Stops once no page is left."
-  (let ((xw (and (featurep 'xwidget-internal) (ignore-errors (xwidget-webkit-last-session)))))
-    (cond ((not (and xw (buffer-live-p (xwidget-buffer xw))))
+  (let ((pages (kdb-web--watched)))
+    (cond ((null pages)
            (when (timerp kdb-web--watch-timer) (cancel-timer kdb-web--watch-timer))
            (setq kdb-web--watch-timer nil))
-          ((get-buffer-window (xwidget-buffer xw) t)
-           (xwidget-webkit-execute-script
-            xw (format "(function () { return (%s); })()" kdb-web--watch-js)
-            (lambda (answer)
-              (pcase answer
-                ("install" (xwidget-webkit-execute-script
-                            xw (format "(%s)(%s)" kdb-web--instrument-js (if kdb-web-accept-dialogs "true" "false"))))
-                ;; Not from inside the page's callback: the inspection waits on it.
-                ("inspect" (run-at-time 0 nil #'kdb-web--inspect-picked)))))))))
+          (kdb-web--answering nil)
+          (t (dolist (xw pages)
+               (when (get-buffer-window (xwidget-buffer xw) t)
+                 (xwidget-webkit-execute-script
+                  xw (format "(function () { return (%s); })()" kdb-web--watch-js)
+                  (lambda (answer) (kdb-web--answer xw answer)))))))))
 
-(defun kdb-web--inspect-picked ()
-  "Show what the right-click menu's Inspect element was asked for."
-  (kdb-web--show "*kdb-web inspect*" (kdb-web-inspect "[data-kdb-picked]")))
+(defun kdb-web--answer (xw answer)
+  "Act on page XW's ANSWER to `kdb-web--watch-js'."
+  (pcase answer
+    ("install" (xwidget-webkit-execute-script xw (kdb-web--instrument-script)))
+    ;; Not from inside the page's callback: what's done waits on the page.
+    ((or "inspect" "locator") (run-at-time 0 nil #'kdb-web--menu-chosen xw answer))))
+
+(defun kdb-web--menu-chosen (xw ask)
+  "Do what page XW's right-click menu asked: ASK is inspect or locator.
+Inspect shows the element in a buffer; locator copies one for it."
+  (let ((kdb-web--page xw)
+        (kdb-web--answering t))
+    (condition-case err
+        (if (equal ask "locator")
+            (let ((loc (kdb-web-locator "[data-kdb-picked]")))
+              (kill-new loc)
+              (message "Copied %s" loc))
+          (kdb-web--show "*kdb-web inspect*" (kdb-web-inspect "[data-kdb-picked]")))
+      (error (message "kdb-web: %s" (error-message-string err))))))
 
 (defun kdb-web--watch-start ()
   "Start `kdb-web--watch', once."
@@ -678,17 +869,19 @@ Waits until it does; else signals an error saying what's there.  For ERT."
   "Check that the element LOC isn't there or isn't visible (a spinner gone)."
   (let ((script (format "(() => { %s const e = find(%s); return e && shown(e) ? 'there' : 'gone'; })()"
                         kdb-web--find-js (json-encode loc))))
-    (with-timeout (kdb-web-timeout (error "%s is still there after %ss" (kdb-web--describe loc) kdb-web-timeout))
-      (while (not (equal (kdb-web-js script 5) "gone")) (sit-for 0.1)))
+    (kdb-web--waiting
+      (with-timeout (kdb-web-timeout (error "%s is still there after %ss" (kdb-web--describe loc) kdb-web-timeout))
+        (while (not (equal (kdb-web-js script 5) "gone")) (kdb-web--pause 0.1))))
     t))
 
 ;;;###autoload
 (defun kdb-web-expect-url (regexp)
   "Check that the page's URL matches REGEXP, waiting until it does."
   (let (url)
-    (with-timeout (kdb-web-timeout (error "URL is %s, not matching %s" url regexp))
-      (while (not (string-match-p regexp (setq url (kdb-web-js "location.href" 5))))
-        (sit-for 0.1)))
+    (kdb-web--waiting
+      (with-timeout (kdb-web-timeout (error "URL is %s, not matching %s" url regexp))
+        (while (not (string-match-p regexp (setq url (kdb-web-js "location.href" 5))))
+          (kdb-web--pause 0.1))))
     t))
 
 ;;;; What the page did

@@ -26,6 +26,8 @@
 <button onclick=\"setTimeout(() => { throw new Error('boom') })\">Break</button>
 <form onsubmit=\"event.preventDefault(); out('submitted:' + this.elements.namedItem('item').value)\">
   <input name=\"item\" aria-label=\"Item\"> <button type=\"submit\">Add</button></form>
+<div id=\"own\" oncontextmenu=\"event.preventDefault(); out('own menu')\">Own menu</div>
+<p style=\"display: none\"><b>Hidden</b></p>
 <p id=\"out\">nothing</p>
 <script>
 const out = t => document.getElementById('out').textContent = t;
@@ -125,7 +127,7 @@ setTimeout(() => { const d = document.createElement('div'); d.id = 'later'; d.te
             (should (seq-some (lambda (r) (string-match-p "\\`GET /data.json 200 " r)) (kdb-web-network)))
             (kdb-web-click "text=Break")
             (with-timeout (5 (error "No error kept"))
-              (while (not (kdb-web-errors)) (sit-for 0.1)))
+              (while (not (kdb-web-errors)) (kdb-web--pause 0.1)))
             (should (string-match-p "boom" (car (kdb-web-errors))))
             ;; A click that loads nothing returns at once, not after a load's wait.
             (let ((start (float-time)))
@@ -140,30 +142,83 @@ setTimeout(() => { const d = document.createElement('div'); d.id = 'later'; d.te
             (kdb-web-js "(document.getElementById('save').click(), 'clicked')")
             (should (string-match-p "^Path: .*button#save$" (kdb-web-inspect "[data-kdb-picked]")))
             (should (equal (kdb-web-text "#out") "yes"))          ; the pick ran no handler
-;; Right-click: an Inspect element menu; choosing it shows the element.
-            (kdb-web-js "(document.getElementById('email').dispatchEvent(new MouseEvent('contextmenu',
-  {bubbles: true, cancelable: true, clientX: 40, clientY: 40})), 'right-clicked')")
-            (should (equal (kdb-web-js "document.getElementById('kdb-menu').textContent") "Inspect element"))
-            (kdb-web-js "(document.getElementById('kdb-menu').dispatchEvent(new MouseEvent('mousedown',
-  {bubbles: true, cancelable: true})), 'chosen')")
-            (should (equal (kdb-web-js "document.getElementById('kdb-menu') ? 'open' : 'closed'") "closed"))
-            (let ((shown (generate-new-buffer " page")))
-              (cl-letf (((symbol-function 'xwidget-webkit-last-session) (lambda () 'xw))
-                        ((symbol-function 'xwidget-buffer) (lambda (_) shown)))
-                (save-window-excursion
-                  (set-window-buffer (selected-window) shown)
-                  (when (get-buffer "*kdb-web inspect*") (kill-buffer "*kdb-web inspect*"))
-                  (unwind-protect
-                      (progn (provide 'xwidget-internal) (kdb-web--watch))
-                    (setq features (delq 'xwidget-internal features)))
-                  (with-timeout (5 (error "Not inspected"))
-                    (while (not (get-buffer "*kdb-web inspect*")) (sit-for 0.05)))
-                  (with-current-buffer "*kdb-web inspect*"
-                    (should (string-match-p "^Path: html > body > input#email$" (buffer-string))))))
-              (kill-buffer shown))
-            ;; Shift+right-click is the browser's own menu.
-            (should (equal (kdb-web-js "document.getElementById('email').dispatchEvent(new MouseEvent('contextmenu',
+            ;; Right-click: our menu, kept inside the window; its choices are picked up by
+            ;; the watch and done in Emacs.
+            (let ((kdb-web--pages nil)
+                  (page (generate-new-buffer " page"))
+                  (said nil))
+              (cl-flet ((right-click (sel &optional x y)
+                          (kdb-web-js (format "document.querySelector(%s).dispatchEvent(new MouseEvent('contextmenu',
+  {bubbles: true, cancelable: true, clientX: %d, clientY: %d})) ? 'browser menu' : 'ours'"
+                                              (json-encode sel) (or x 40) (or y 40))))
+                        (choose (ask)
+                          (kdb-web-js (format "(document.querySelector('#kdb-menu [data-kdb-ask=%s]').dispatchEvent(
+  new MouseEvent('mousedown', {bubbles: true, cancelable: true})), 'chosen')" ask)))
+                        (watch-until (what test)
+                          (provide 'xwidget-internal)
+                          (unwind-protect (kdb-web--watch)
+                            (setq features (delq 'xwidget-internal features)))
+                          (with-timeout (5 (error "Not %s" what))
+                            (while (not (funcall test)) (kdb-web--pause 0.05)))))
+                (cl-letf (((symbol-function 'xwidget-webkit-last-session) (lambda () 'xw))
+                          ((symbol-function 'xwidget-buffer) (lambda (_) page))
+                          ((symbol-function 'message)
+                           (lambda (fmt &rest args) (when fmt (push (apply #'format-message fmt args) said)))))
+                  (save-window-excursion
+                    (set-window-buffer (selected-window) page)
+                    (should (equal (right-click "#email") "ours"))
+                    (should (equal (kdb-web-js "[...document.querySelectorAll('#kdb-menu [data-kdb-ask]')]
+  .map(e => e.textContent).join(', ')") "Inspect element, Copy locator"))
+                    ;; Inspect element shows it in a buffer, the mark taken off after.
+                    (choose "inspect")
+                    (should (equal (kdb-web-js "document.getElementById('kdb-menu') ? 'open' : 'closed'") "closed"))
+                    (when (get-buffer "*kdb-web inspect*") (kill-buffer "*kdb-web inspect*"))
+                    (watch-until "inspected" (lambda () (get-buffer "*kdb-web inspect*")))
+                    (with-current-buffer "*kdb-web inspect*"
+                      (should (string-match-p "^Path: html > body > input#email$" (buffer-string)))
+                      (should (string-match-p "^Locator: label=Email$" (buffer-string))))
+                    (should (equal (kdb-web-js "String(document.querySelectorAll('[data-kdb-picked]').length)") "0"))
+                    ;; Copy locator puts the one a test would use on the kill ring.
+                    (right-click "#save")
+                    (choose "locator")
+                    (let ((kill-ring nil))
+                      (watch-until "copied" (lambda () kill-ring))
+                      (should (equal (car kill-ring) "role=button[name=\"Save\"]")))
+                    ;; An element gone by the time it's inspected: said, not a timer error.
+                    (right-click "#later")
+                    (choose "inspect")
+                    (kdb-web-js "(document.getElementById('later').remove(), 'removed')")
+                    (setq said nil)
+                    (watch-until "told" (lambda () (seq-some (lambda (m) (string-match-p "isn't there" m)) said)))
+                    ;; Kept inside the window, however near its edge.
+                    (right-click "h1" 100000 100000)
+                    (should (equal (kdb-web-js "(r => r.right <= innerWidth && r.bottom <= innerHeight && r.left >= 0
+  ? 'inside' : 'outside')(document.getElementById('kdb-menu').getBoundingClientRect())") "inside"))
+                    (kdb-web-js "(dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape'})), 'closed')")
+                    (should (equal (kdb-web-js "document.getElementById('kdb-menu') ? 'open' : 'closed'") "closed"))
+                    ;; A page's own right-click menu, or shift, comes first.
+                    (should (equal (right-click "#own") "browser menu"))
+                    (should (equal (kdb-web-js "document.getElementById('kdb-menu') ? 'open' : 'closed'") "closed"))
+                    (should (equal (kdb-web-text "#out") "own menu"))
+                    (should (equal (kdb-web-js "document.getElementById('email').dispatchEvent(new MouseEvent('contextmenu',
   {bubbles: true, cancelable: true, shiftKey: true})) ? 'browser menu' : 'ours'") "browser menu"))
+                    ;; An older menu on an open page gives way to this one, not adds to it.
+                    (kdb-web-js "(window.__kdbMenu.version = 1, 'old')")
+                    (kdb-web--instrument)
+                    (should (equal (kdb-web-js "String(window.__kdbMenu.version)") (number-to-string kdb-web--menu-version)))
+                    (right-click "h1")
+                    (should (equal (kdb-web-js "String(document.querySelectorAll('#kdb-menu').length)") "1"))
+                    (kdb-web-js "(dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape'})), 'closed')"))))
+              (kill-buffer page))
+            ;; Locators: the plain ones where they work, and every element's finds it.
+            (should (equal (kdb-web-locator "#email") "label=Email"))
+            (should (equal (kdb-web-locator "h1") "role=heading[name=\"Shop\"]"))
+            (should (equal (kdb-web-locator "placeholder=Search") "placeholder=Search"))
+            (should (equal (kdb-web-locator "#own") "text=Own menu"))
+            (should (equal (kdb-web-js (format "(() => { %s %s
+  return [...document.querySelectorAll('body *')].filter(e => find(locate(e)) !== e)
+    .map(e => e.tagName + ' ' + locate(e)).join(', ') || 'all found'; })()" kdb-web--find-js kdb-web--locator-js))
+                           "all found"))
             ;; Enter in a field submits its form, as a browser's does.
             (kdb-web-fill "label=Item" "widget")
             (kdb-web-press "Enter" "label=Item")
@@ -174,6 +229,23 @@ setTimeout(() => { const d = document.createElement('div'); d.id = 'later'; d.te
                                       (cadr (should-error (kdb-web-click "text=Nope")))))
               (should (string-match-p "shows \"submitted:widget\""
                                       (cadr (should-error (kdb-web-expect "#out" "wrong"))))))
+            ;; Each page is set up as it loads, before any action: console and
+            ;; requests kept, right-click menu there.
+            (let ((kdb-web--pages nil))
+              (xwidget-webkit-goto-uri 'xw (concat home "two.html"))
+              (with-timeout (5 (error "two.html didn't load"))
+                (while (not (equal (ignore-errors (kdb-web-js "location.pathname + ' ' + document.readyState" 2))
+                                   "/two.html complete"))
+                  (kdb-web--pause 0.05)))
+              (should (equal (kdb-web-js "window.__kdb ? 'set up' : 'not yet'") "not yet"))
+              (let ((last-input-event '(xwidget-event load-changed xw "load-finished")))
+                (cl-letf (((symbol-function 'kdb-web--live-p) #'always)
+                          ((symbol-function 'kdb-web--watch-start) #'ignore))
+                  (kdb-web--on-load 'xw 'load-changed)))
+              (should (memq 'xw kdb-web--pages))
+              (with-timeout (5 (error "Not set up"))
+                (while (not (equal (kdb-web-js "window.__kdbMenu ? 'menu' : 'none'") "menu")) (kdb-web--pause 0.05))))
+            (kdb-web-goto home)
             ;; Links and history.
             (kdb-web-click "text=Next page")
             (should (kdb-web-expect-url "/two\\.html\\'"))
