@@ -134,22 +134,41 @@ most: a page that always has one going (long polling) gets on with it."
         (sit-for 0.25)))))
 
 ;;;###autoload
-(defun kdb-web-open (url &optional session)
+(defvar kdb-web-history nil "URLs given to `kdb-web-open' and `kdb-web-goto'.")
+
+(defun kdb-web--read-url ()
+  "A URL from the minibuffer: the one at point, or a local site, to start."
+  (read-string "URL: " (or (thing-at-point 'url t) "http://localhost:") 'kdb-web-history))
+
+(defun kdb-web--show (name lines)
+  "Show LINES (a string or a list of them) in a buffer called NAME."
+  (with-current-buffer (get-buffer-create name)
+    (let ((inhibit-read-only t))
+      (erase-buffer)
+      (insert (if (listp lines) (if lines (string-join lines "\n") "(none)") lines) "\n"))
+    (goto-char (point-min))
+    (special-mode)
+    (display-buffer (current-buffer))))
+
+(defun kdb-web-open (url &optional session show)
   "Open URL in a WebKit view, wait for it, and return its buffer's name.
-You stay where you are; with SESSION, a Claude session's id, it shows
-beside that session."
+From Lisp you stay where you are; with SESSION, a Claude session's id, it
+shows beside that session.  With SHOW, as from M-x, it shows here."
+  (interactive (list (kdb-web--read-url) nil t))
   (unless (featurep 'xwidget-internal)
     (user-error "This Emacs has no WebKit (xwidgets): NEO Emacs on macOS has it"))
   (require 'xwidget)
   (save-window-excursion (xwidget-webkit-browse-url url t))
   (let ((buf (xwidget-buffer (xwidget-webkit-last-session))))
-    (when session (kdb-claude-show session buf))
+    (cond (show (pop-to-buffer-same-window buf))
+          (session (kdb-claude-show session buf)))
     (kdb-web--wait-ready)
     (buffer-name buf)))
 
 ;;;###autoload
 (defun kdb-web-goto (url)
   "Go to URL in the open page, wait for it, and return where it ended up."
+  (interactive (list (kdb-web--read-url)))
   (xwidget-webkit-goto-uri (kdb-web--session) url)
   (kdb-web--wait-ready)
   (kdb-web-js "location.href"))
@@ -157,6 +176,7 @@ beside that session."
 ;;;###autoload
 (defun kdb-web-back ()
   "Go back a page, wait for it, and return where it is."
+  (interactive)
   (xwidget-webkit-goto-history (kdb-web--session) -1)
   (kdb-web--wait-ready)
   (kdb-web-js "location.href"))
@@ -164,6 +184,7 @@ beside that session."
 ;;;###autoload
 (defun kdb-web-reload ()
   "Reload the page and wait for it."
+  (interactive)
   (kdb-web-js "(location.reload(), 'reloading')")
   (kdb-web--wait-ready)
   (kdb-web-js "location.href"))
@@ -211,8 +232,12 @@ beside that session."
 ;;;###autoload
 (defun kdb-web-snapshot ()
   "The page as text: title, URL, headings, and each link, button and field
-numbered, with its state (disabled, checked, value...), for the actions."
-  (kdb-web-js kdb-web--snapshot-js))
+numbered, with its state (disabled, checked, value...), for the actions.
+From M-x, in a buffer."
+  (interactive)
+  (let ((snapshot (kdb-web-js kdb-web--snapshot-js)))
+    (when (called-interactively-p 'any) (kdb-web--show "*kdb-web snapshot*" snapshot))
+    snapshot))
 
 ;;;; Finding and acting on elements
 
@@ -484,34 +509,47 @@ first; with CLEAR, emptied after."
 (defun kdb-web-console (&optional clear)
   "The page's console messages since it loaded, as \"level: text\".
 With CLEAR, forget them after."
-  (kdb-web--kept "console" clear))
+  (interactive "P")
+  (let ((kept (kdb-web--kept "console" clear)))
+    (when (called-interactively-p 'any) (kdb-web--show "*kdb-web console*" kept))
+    kept))
 
 ;;;###autoload
 (defun kdb-web-errors (&optional clear)
   "The page's uncaught errors and rejected promises since it loaded.
 Empty is good: (should-not (kdb-web-errors)) in a test."
-  (kdb-web--kept "errors" clear))
+  (interactive "P")
+  (let ((kept (kdb-web--kept "errors" clear)))
+    (when (called-interactively-p 'any) (kdb-web--show "*kdb-web errors*" kept))
+    kept))
 
 ;;;###autoload
 (defun kdb-web-dialogs (&optional clear)
   "The alerts, confirms and prompts the page showed, and the answers."
-  (kdb-web--kept "dialogs" clear))
+  (interactive "P")
+  (let ((kept (kdb-web--kept "dialogs" clear)))
+    (when (called-interactively-p 'any) (kdb-web--show "*kdb-web dialogs*" kept))
+    kept))
 
 ;;;###autoload
 (defun kdb-web-network (&optional clear)
   "The page's fetch and XHR requests since it loaded (method, URL, status,
 time), then everything it loaded, scripts and images too (kind, URL, time)."
-  (append (kdb-web--kept "requests" clear)
+  (interactive "P")
+  (let ((kept (append (kdb-web--kept "requests" clear)
           (split-string
            (kdb-web-js "performance.getEntriesByType('resource').map(r => 'loaded ' + r.initiatorType + ' '
   + r.name + (r.responseStatus ? ' ' + r.responseStatus : '') + ' ' + Math.round(r.duration) + 'ms').join('\\n')")
-           "\n" t)))
+           "\n" t))))
+    (when (called-interactively-p 'any) (kdb-web--show "*kdb-web network*" kept))
+    kept))
 
 ;;;###autoload
 (defun kdb-web-screenshot (&optional file)
   "Save the part of the screen showing the page to FILE (a temporary PNG)
 and return its name.  macOS only, with the page showing: open it with a
 session id.  macOS asks once to let Emacs record the screen."
+  (interactive)
   (unless (eq system-type 'darwin) (user-error "Screenshots are macOS only (screencapture)"))
   (let* ((buf (xwidget-buffer (kdb-web--session)))
          (win (or (get-buffer-window buf t) (user-error "The page isn't showing: open it with your session id")))
@@ -521,6 +559,7 @@ session id.  macOS asks once to let Emacs record the screen."
       (unless (eql 0 (call-process "screencapture" nil nil nil "-x" "-R"
                                    (format "%d,%d,%d,%d" left top (- right left) (- bottom top)) file))
         (error "screencapture failed")))
+    (when (called-interactively-p 'any) (message "Saved %s" file))
     file))
 
 (provide 'init-web)

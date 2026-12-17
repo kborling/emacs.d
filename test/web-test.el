@@ -86,6 +86,11 @@ setTimeout(() => { const d = document.createElement('div'); d.id = 'later'; d.te
           (let ((home (format "http://127.0.0.1:%d/" web-test--port)))
             (should (equal (kdb-web-goto home) home))
             (should (string-match-p "\\[[0-9]+\\] input:text \"Email\"" (kdb-web-snapshot)))
+            ;; From M-x, in a buffer.
+            (save-window-excursion
+              (call-interactively #'kdb-web-snapshot)
+              (with-current-buffer "*kdb-web snapshot*"
+                (should (string-prefix-p "Title: Shop" (buffer-string)))))
             ;; Actions wait for their element: Save is enabled after 600ms.
             (should (equal (kdb-web-click "role=button[name=\"Save\"]") "clicked"))
             (should (equal (kdb-web-text "#out") "saved"))

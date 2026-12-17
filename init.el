@@ -2709,7 +2709,10 @@ Set in personal.el, e.g. (setq kdb-evil-project-list \\='(\"/path/to/project\"))
               kdb-web-select kdb-web-check kdb-web-uncheck kdb-web-submit
               kdb-web-wait kdb-web-expect kdb-web-expect-gone kdb-web-expect-url
               kdb-web-console kdb-web-errors kdb-web-dialogs kdb-web-network kdb-web-screenshot kdb-web-js))
-  (autoload fn "init-web"))
+  ;; Those for M-x as well (M-x kdb-web-open asks for the URL and shows it).
+  (autoload fn "init-web" nil
+            (memq fn '(kdb-web-open kdb-web-goto kdb-web-back kdb-web-reload kdb-web-snapshot
+                       kdb-web-console kdb-web-errors kdb-web-dialogs kdb-web-network kdb-web-screenshot))))
 
 ;; Compiled code.  Interpreted, each lambda is macroexpanded again every
 ;; time it's made, and the mode line, tab bar and timers make them on
