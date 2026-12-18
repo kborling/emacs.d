@@ -108,12 +108,18 @@ wait reads events: `read-event' handles those itself, runs timers (so
 `with-timeout' works) and returns anything else, which is held for after
 in `kdb-web--held'.  Not `sit-for': with input waiting it returns at once,
 reading nothing and running no timer, so a loop on it spun forever as
-soon as a key was pressed during a wait."
+soon as a key was pressed during a wait.
+A key (not the mouse: a pick waits for a click) stops the wait: the
+person at Emacs comes first, and a page that doesn't answer would hold
+their keys for the whole timeout.  The key is given back."
   (if noninteractive
       (sleep-for seconds)               ; in batch: process output, no input
     (let ((event (let ((input-method-function nil))
                    (read-event nil nil seconds))))
-      (when event (push event kdb-web--held)))))
+      (when event
+        (push event kdb-web--held)
+        (when (or (integerp event) (and (symbolp event) (not (mouse-event-p event))))
+          (user-error "kdb-web: stopped waiting, a key was pressed (try again)"))))))
 
 (defun kdb-web--give-back ()
   "Give back the input held while waiting, in order, to be read next."
