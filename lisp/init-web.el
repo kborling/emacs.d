@@ -238,10 +238,10 @@ each %s is where `kdb-web--menu-js' goes, put in or brought up to date.")
     const here = {back: () => history.back(), forward: () => history.forward(), reload: () => location.reload()};
     const dark = (document.documentElement.dataset.kdbScheme || '').startsWith('dark');
     const items = [['back', 'Back'], ['forward', 'Forward'], ['reload', 'Reload'], null,
-      ...(String(getSelection()) ? [['copy', 'Copy']] : []), ['copy-url', 'Copy page URL'], ['find', 'Find in page…'], null,
+      ...(String(getSelection()) ? [['copy', 'Copy']] : []), ['copy-url', 'Copy page URL'], ['find', 'Find in page\\u2026'], null,
       ['inspect', 'Inspect element'], ['locator', 'Copy locator'], null,
-      ['goto', 'Go to…'], ['dark', dark ? 'Light pages' : 'Dark pages'], ['accept', 'Say yes to its next question'],
-      ['pages', 'Open pages…'], ['close', 'Close page']];
+      ['goto', 'Go to\\u2026'], ['dark', dark ? 'Light pages' : 'Dark pages'], ['accept', 'Say yes to its next question'],
+      ['pages', 'Open pages\\u2026'], ['close', 'Close page']];
     for (const it of items) {
       const item = document.createElement('div');
       if (!it) { item.style.cssText = 'margin: 4px 0; border-top: 1px solid #ddd'; m.append(item); continue; }

@@ -69,6 +69,13 @@ setTimeout(() => { const d = document.createElement('div'); d.id = 'later'; d.te
        (eql 0 (call-process "python3" nil nil nil "-c"
                             "import gi; gi.require_version('Gtk', '3.0'); gi.require_version('WebKit2', '4.1')"))))
 
+;; neomacs on Linux drops a long script with non-ASCII in it: a page then
+;; never got set up (no dark, no menu) and kdb-web-open timed out.  The
+;; bridge below runs it fine, so this is checked here: \u escapes instead.
+(ert-deftest web-setup-script-is-ascii ()
+  (let ((s (kdb-web--instrument-script)))
+    (should (= (length s) (string-bytes s)))))
+
 ;; Pages follow the theme as it is when they're set up, not as it was when
 ;; this file loaded (a daemon loads it before any frame has the theme).
 (ert-deftest web-dark-follows-the-theme-now ()
