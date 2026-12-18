@@ -194,7 +194,9 @@ setTimeout(() => { const d = document.createElement('div'); d.id = 'later'; d.te
                     (set-window-buffer (selected-window) page)
                     (should (equal (right-click "#email") "ours"))
                     (should (equal (kdb-web-js "[...document.querySelectorAll('#kdb-menu [data-kdb-ask]')]
-  .map(e => e.textContent).join(', ')") "Inspect element, Copy locator"))
+  .map(e => e.textContent).join(', ')")
+                                   (concat "Back, Forward, Reload, Copy page URL, Find in page…, Inspect element, Copy locator, "
+                                           "Go to…, Dark pages, Say yes to its next question, Open pages…, Close page")))
                     ;; Inspect element shows it in a buffer, the mark taken off after.
                     (choose "inspect")
                     (should (equal (kdb-web-js "document.getElementById('kdb-menu') ? 'open' : 'closed'") "closed"))
@@ -210,6 +212,12 @@ setTimeout(() => { const d = document.createElement('div'); d.id = 'later'; d.te
                     (let ((kill-ring nil))
                       (watch-until "copied" (lambda () kill-ring))
                       (should (equal (car kill-ring) "role=button[name=\"Save\"]")))
+                    ;; The page's commands too: Copy page URL, done by Emacs.
+                    (right-click "#email")
+                    (choose "copy-url")
+                    (let ((kill-ring nil))
+                      (watch-until "URL copied" (lambda () kill-ring))
+                      (should (equal (car kill-ring) home)))
                     ;; An element gone by the time it's inspected: said, not a timer error.
                     (right-click "#later")
                     (choose "inspect")

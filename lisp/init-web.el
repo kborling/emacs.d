@@ -203,7 +203,7 @@ numbers come back as they are.  A dialog it sets off is answered as
   "Keep the page's console, errors, fetch/XHR requests and dialogs, once;
 each %s is where `kdb-web--menu-js' goes, put in or brought up to date.")
 
-(defconst kdb-web--menu-version 2
+(defconst kdb-web--menu-version 3
   "Raise it when `kdb-web--menu-js' changes: open pages then take the new one.")
 
 (defconst kdb-web--menu-js "
@@ -234,14 +234,27 @@ each %s is where `kdb-web--menu-js' goes, put in or brought up to date.")
     m.style.cssText = 'position: fixed; z-index: 2147483647; left: 0; top: 0; padding: 4px 0; cursor: default;'
       + 'background: #fff; color: #222; font: 13px -apple-system, sans-serif; text-align: left;'
       + 'border: 1px solid #bbb; border-radius: 6px; box-shadow: 0 4px 12px rgba(0, 0, 0, .2)';
-    for (const [ask, label] of [['inspect', 'Inspect element'], ['locator', 'Copy locator']]) {
+    // Back, forward and reload are done here; the rest by Emacs (k.ask).
+    const here = {back: () => history.back(), forward: () => history.forward(), reload: () => location.reload()};
+    const dark = (document.documentElement.dataset.kdbScheme || '').startsWith('dark');
+    const items = [['back', 'Back'], ['forward', 'Forward'], ['reload', 'Reload'], null,
+      ...(String(getSelection()) ? [['copy', 'Copy']] : []), ['copy-url', 'Copy page URL'], ['find', 'Find in page…'], null,
+      ['inspect', 'Inspect element'], ['locator', 'Copy locator'], null,
+      ['goto', 'Go to…'], ['dark', dark ? 'Light pages' : 'Dark pages'], ['accept', 'Say yes to its next question'],
+      ['pages', 'Open pages…'], ['close', 'Close page']];
+    for (const it of items) {
       const item = document.createElement('div');
+      if (!it) { item.style.cssText = 'margin: 4px 0; border-top: 1px solid #ddd'; m.append(item); continue; }
+      const [ask, label] = it;
       item.textContent = label;
       item.dataset.kdbAsk = ask;
       item.style.cssText = 'padding: 4px 14px; white-space: nowrap';
       item.onmouseenter = () => { item.style.background = '#e7aa4d'; };
       item.onmouseleave = () => { item.style.background = ''; };
-      item.addEventListener('mousedown', ev => { ev.preventDefault(); ev.stopPropagation(); k.ask = ask; close(); });
+      item.addEventListener('mousedown', ev => {
+        ev.preventDefault(); ev.stopPropagation(); close();
+        if (here[ask]) here[ask](); else k.ask = ask;
+      });
       m.append(item);
     }
     document.documentElement.append(m);
@@ -257,8 +270,10 @@ each %s is where `kdb-web--menu-js' goes, put in or brought up to date.")
   addEventListener('contextmenu', open);
   window.__kdbMenu = {version: V, off: () => { close(); removeEventListener('contextmenu', open); }};
 })()"
-  "The page's right-click menu: Inspect element and Copy locator.
-Choosing one sets __kdb.ask, which `kdb-web--watch' picks up.")
+  "The page's right-click menu: back, forward, reload; copy, copy the URL,
+find; inspect, copy a locator; go to, dark or light, say yes to the next
+question, the open pages, close.  Choosing one Emacs does sets __kdb.ask,
+which `kdb-web--watch' picks up.")
 
 (defun kdb-web--instrument-script ()
   "JavaScript putting in `kdb-web--instrument-js', with the menu, and the
@@ -1018,7 +1033,8 @@ Stops once no page is left."
     ("install" (xwidget-webkit-execute-script xw (kdb-web--instrument-script)))
     ((or "typing" "ok") (kdb-web--typing xw (equal answer "typing")) (kdb-web--name xw))
     ;; Not from inside the page's callback: what's done waits on the page.
-    ((or "inspect" "locator" "dialog") (run-at-time 0 nil #'kdb-web--menu-chosen xw answer))))
+    ((or "wait" 'nil) nil)
+    ((pred stringp) (run-at-time 0 nil #'kdb-web--menu-chosen xw answer))))
 
 (defun kdb-web--name (xw)
   "Name page XW's buffer for its title, once it has one (on a first load
@@ -1040,9 +1056,10 @@ the title can come after the load's end, when xwidget.el names it)."
       (force-mode-line-update))))
 
 (defun kdb-web--menu-chosen (xw ask)
-  "Do what page XW asked: ASK is inspect or locator, from its right-click
-menu, or dialog.  Inspect shows the element in a buffer; locator copies
-one for it; dialog says what the page asked and how it was answered."
+  "Do what page XW asked: ASK is a choice from its right-click menu, or
+dialog, to say what the page asked and how it was answered.  Inspect
+shows the element in a buffer, locator copies one for it; the others
+are the commands of the same names."
   (let ((kdb-web--page xw)
         (kdb-web--answering t))
     (condition-case err
@@ -1057,7 +1074,13 @@ one for it; dialog says what the page asked and how it was answered."
                       (if (string-match-p "dismissed" last)
                           (substitute-command-keys "  (\\<xwidget-webkit-mode-map>\\[kdb-web-accept-next-dialog] to say yes next time, then do it again)")
                         ""))))
-          (_ (kdb-web--show "*kdb-web inspect*" (kdb-web-inspect "[data-kdb-picked]"))))
+          ("inspect" (kdb-web--show "*kdb-web inspect*" (kdb-web-inspect "[data-kdb-picked]")))
+          (_ (when-let* ((cmd (alist-get ask '(("copy" . kdb-web-copy) ("copy-url" . kdb-web-copy-url)
+                                               ("find" . kdb-web-find) ("goto" . kdb-web-goto)
+                                               ("dark" . kdb-web-dark-mode) ("accept" . kdb-web-accept-next-dialog)
+                                               ("pages" . kdb-web-pages) ("close" . kdb-web-close))
+                                         nil nil #'equal)))
+               (call-interactively cmd))))
       (error (message "kdb-web: %s" (error-message-string err))))))
 
 (defun kdb-web--watch-start ()
