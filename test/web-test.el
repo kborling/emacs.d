@@ -95,6 +95,25 @@ setTimeout(() => { const d = document.createElement('div'); d.id = 'later'; d.te
           (should-not (kdb-web--dark-p)))
       (when bg (set-face-background 'default bg)))))
 
+;; A script that throws says so at once, with its message, not as a
+;; timeout; a page whose process died says that; a key's stop gets
+;; through the waits' own error catching.
+(ert-deftest web-errors-say-what-happened ()
+  (let ((answer nil) (uri "") (title "Mail"))
+    (cl-letf (((symbol-function 'kdb-web--session) (lambda () 'xw))
+              ((symbol-function 'xwidget-webkit-execute-script)
+               (lambda (_xw _script &optional fun) (when answer (funcall fun answer))))
+              ((symbol-function 'xwidget-webkit-uri) (lambda (_xw) uri))
+              ((symbol-function 'xwidget-webkit-title) (lambda (_xw) title)))
+      (setq answer "\1kdb-error x is not defined")
+      (should (equal (cadr (should-error (kdb-web-js "x"))) "Page script: x is not defined"))
+      (setq answer nil)
+      (should (string-match-p "process died" (cadr (should-error (kdb-web-js "1" 0.05)))))
+      (setq uri "https://mail.proton.me/")
+      (should (string-match-p "didn.t answer" (cadr (should-error (kdb-web-js "1" 0.05)))))))
+  (should-not (kdb-web--ignore-errors (error "swallowed")))
+  (should-error (kdb-web--ignore-errors (signal 'kdb-web-stopped nil)) :type 'kdb-web-stopped))
+
 ;; The URL prompt completes a bare address.
 (ert-deftest web-urls-get-a-scheme ()
   (should (equal (kdb-web--complete-url "localhost:3000/a") "http://localhost:3000/a"))
@@ -130,6 +149,8 @@ setTimeout(() => { const d = document.createElement('div'); d.id = 'later'; d.te
           (let ((home (format "http://127.0.0.1:%d/" web-test--port)))
             (should (equal (kdb-web-goto home) home))
             (should (string-match-p "\\[[0-9]+\\] input:text \"Email\"" (kdb-web-snapshot)))
+            (should (string-match-p "\\`Page script: .*nope" (cadr (should-error (kdb-web-js "nope.x" 2)))))
+            (should (string-match-p "not a valid selector" (cadr (should-error (kdb-web-click "#a[")))))
             ;; From M-x, in a buffer.
             (save-window-excursion
               (call-interactively #'kdb-web-snapshot)

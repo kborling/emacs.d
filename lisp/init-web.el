@@ -101,11 +101,20 @@ the one in the current buffer, else the last one opened."
 (defvar kdb-web--held nil
   "Input read while waiting on a page, newest first: given back after.")
 
+(define-error 'kdb-web-stopped "kdb-web: stopped waiting, a key was pressed (try again)" 'user-error)
+
+(defmacro kdb-web--ignore-errors (&rest body)
+  "Like `ignore-errors', but a key's stop (`kdb-web-stopped') goes through."
+  (declare (indent 0) (debug t))
+  `(condition-case err (progn ,@body)
+     (kdb-web-stopped (signal (car err) (cdr err)))
+     (error nil)))
+
 (defun kdb-web--pause (seconds)
   "Wait up to SECONDS for the page, letting its answers and timers in.
 A page's answers come as events (xwidget-event, a special event), so the
-wait reads events: `read-event' handles those itself, runs timers (so
-`with-timeout' works) and returns anything else, which is held for after
+wait reads events: `read-event' handles those itself, runs timers (the
+watch's) and returns anything else, which is held for after
 in `kdb-web--held'.  Not `sit-for': with input waiting it returns at once,
 reading nothing and running no timer, so a loop on it spun forever as
 soon as a key was pressed during a wait.
@@ -119,7 +128,7 @@ their keys for the whole timeout.  The key is given back."
       (when event
         (push event kdb-web--held)
         (when (or (integerp event) (and (symbolp event) (not (mouse-event-p event))))
-          (user-error "kdb-web: stopped waiting, a key was pressed (try again)"))))))
+          (signal 'kdb-web-stopped nil))))))
 
 (defun kdb-web--give-back ()
   "Give back the input held while waiting, in order, to be read next."
@@ -128,26 +137,57 @@ their keys for the whole timeout.  The key is given back."
           kdb-web--held nil)))
 
 (defmacro kdb-web--waiting (&rest body)
-  "Run BODY, which waits with `kdb-web--pause'; give back held input after."
+  "Run BODY, which waits with `kdb-web--pause'; give back held input after.
+Input is held per wait: one nested in it (another session's call, served
+while this one waits) gives back only its own."
   (declare (indent 0) (debug t))
-  `(unwind-protect (progn ,@body) (kdb-web--give-back)))
+  `(let ((kdb-web--held nil))
+     (unwind-protect (progn ,@body) (kdb-web--give-back))))
+
+(defun kdb-web--poll (seconds interval done)
+  "Call DONE every INTERVAL seconds until it returns non-nil; its value,
+or nil once SECONDS have gone.  A deadline, not `with-timeout': its timer
+could fire inside another call served during the wait, and unwind that
+one too, whose emacsclient then never got an answer."
+  (let ((deadline (+ (float-time) seconds))
+        value)
+    (kdb-web--waiting
+      (while (and (not (setq value (funcall done))) (< (float-time) deadline))
+        (kdb-web--pause interval)))
+    value))
+
+(defun kdb-web--dead-p (xw)
+  "Non-nil if page XW's process seems to have died: WebKit empties the
+URL then, and the title stays."
+  (and (member (ignore-errors (xwidget-webkit-uri xw)) '(nil ""))
+       (not (member (ignore-errors (xwidget-webkit-title xw)) '(nil "")))))
+
+(defun kdb-web--timed-out (xw fmt &rest args)
+  "Signal that page XW didn't answer: FMT and ARGS, or that it died."
+  (if (kdb-web--dead-p xw)
+      (error "The page's process died (no URL, no answer): kdb-web-goto its URL again")
+    (apply #'error fmt args)))
 
 (defun kdb-web-js (expr &optional timeout)
   "Evaluate JavaScript EXPR in the page and return its value.
 Waits for it at most TIMEOUT seconds (`kdb-web-timeout').  Strings and
-numbers come back as they are.  A dialog it sets off is answered as
-`kdb-web-accept-dialogs' says (one a person sets off, they're asked)."
+numbers come back as they are; an error it throws is signalled, with its
+message.  A dialog it sets off is answered as `kdb-web-accept-dialogs'
+says (one a person sets off, they're asked)."
   (let ((xw (kdb-web--session))
+        (timeout (or timeout kdb-web-timeout))
         (box nil))
     (xwidget-webkit-execute-script
      xw (format "(function () { const k = window.__kdb; if (k) k.driven = true;
-  try { return (%s); } finally { if (k) k.driven = false; } })()" expr)
+  try { return (%s); } catch (e) { return '\\u0001kdb-error ' + ((e && e.message) || e); }
+  finally { if (k) k.driven = false; } })()" expr)
      (lambda (value) (setq box (list value))))
-    (kdb-web--waiting
-      (with-timeout ((or timeout kdb-web-timeout)
-                     (error "The page didn't answer within %ss" (or timeout kdb-web-timeout)))
-        (while (not box) (kdb-web--pause 0.01))))
-    (car box)))
+    (unless (kdb-web--poll timeout 0.01 (lambda () box))
+      (kdb-web--timed-out xw "The page didn't answer within %ss" timeout))
+    (let ((value (car box)))
+      (if (and (stringp value) (string-prefix-p "\1kdb-error " value))
+          (error "Page script: %s" (substring value 11))
+        value))))
 
 (defconst kdb-web--instrument-js "
 (accept => {
@@ -295,35 +335,35 @@ page in the current mode, dark or light (`kdb-web-dark-mode')."
 
 (defun kdb-web--page-id ()
   "This document's id, its time origin: loading a page changes it."
-  (ignore-errors (kdb-web-js "String(performance.timeOrigin)" 2)))
+  (kdb-web--ignore-errors (kdb-web-js "String(performance.timeOrigin)" 2)))
 
 (defun kdb-web--wait-load (old)
   "Wait until a page other than OLD (a `kdb-web--page-id', or nil) has loaded.
 A move within the page (history.pushState, a #hash) keeps its id: if
 the page isn't being left, a second on it is taken as that."
   (let ((start (float-time)))
-    (kdb-web--waiting
-      (with-timeout (kdb-web-timeout (error "The page didn't load within %ss" kdb-web-timeout))
-        (while (not (let ((id (kdb-web--page-id))
-                          (state (ignore-errors
-                                   (kdb-web-js "location.href === 'about:blank' ? 'blank'
+    (unless (kdb-web--poll
+             kdb-web-timeout 0.03
+             (lambda ()
+               (let ((id (kdb-web--page-id))
+                     (state (kdb-web--ignore-errors
+                              (kdb-web-js "location.href === 'about:blank' ? 'blank'
   : (window.__kdb && window.__kdb.leaving ? 'leaving ' : '') + document.readyState" 2))))
-                      (and id (equal state "complete")
-                           (or (not (equal id old)) (> (- (float-time) start) 1)))))
-          (kdb-web--pause 0.03)))))
+                 (and id (equal state "complete")
+                      (or (not (equal id old)) (> (- (float-time) start) 1))))))
+      (kdb-web--timed-out (kdb-web--session) "The page didn't load within %ss" kdb-web-timeout)))
   (kdb-web--instrument)
   (kdb-web--name (kdb-web--session)))
 
 (defun kdb-web--settle (old)
   "After an action on page OLD: if it set off loading another, wait for that.
 As Playwright's actions do; one that loads nothing returns at once."
-  (when (kdb-web--waiting
-          (with-timeout (0.25 nil)
-            (while (and (equal (kdb-web--page-id) old)
-                        (not (equal (ignore-errors (kdb-web-js "window.__kdb && window.__kdb.leaving ? 'yes' : 'no'" 2))
-                                    "yes")))
-              (kdb-web--pause 0.03))
-            t))
+  (when (kdb-web--poll
+         0.25 0.03
+         (lambda ()
+           (or (not (equal (kdb-web--page-id) old))
+               (equal (kdb-web--ignore-errors (kdb-web-js "window.__kdb && window.__kdb.leaving ? 'yes' : 'no'" 2))
+                      "yes"))))
     (kdb-web--wait-load old)))
 
 ;;;###autoload
@@ -334,13 +374,13 @@ it loads.  Requests from before it loaded aren't seen."
   (kdb-web--instrument)
   (let ((quiet-since nil)
         (timeout (or timeout kdb-web-timeout)))
-    (kdb-web--waiting
-      (with-timeout (timeout (error "Requests still going after %ss" timeout))
-        (while (not (and quiet-since (> (- (float-time) quiet-since) 0.5)))
-          (if (equal (kdb-web-js "String(window.__kdb.pending)" 2) "0")
-              (setq quiet-since (or quiet-since (float-time)))
-            (setq quiet-since nil))
-          (kdb-web--pause 0.05)))))
+    (unless (kdb-web--poll
+             timeout 0.05
+             (lambda ()
+               (setq quiet-since (and (equal (kdb-web-js "String(window.__kdb.pending)" 2) "0")
+                                      (or quiet-since (float-time))))
+               (and quiet-since (> (- (float-time) quiet-since) 0.5))))
+      (error "Requests still going after %ss" timeout)))
   t)
 
 (defvar kdb-web-history nil "URLs given to `kdb-web-open' and `kdb-web-goto'.")
@@ -884,10 +924,8 @@ attributes, text, computed styles and HTML.  Needs `kdb-web--locator-js'.")
   (message "Click an element in the page (C-g to stop)")
   (let ((picked nil))
     (unwind-protect
-        (kdb-web--waiting
-          (with-timeout (120 (user-error "Nothing picked"))
-            (while (not (setq picked (equal (kdb-web-js "window.__kdbPicked ? 'yes' : 'no'" 2) "yes")))
-              (kdb-web--pause 0.1))))
+        (unless (setq picked (kdb-web--poll 120 0.1 (lambda () (equal (kdb-web-js "window.__kdbPicked ? 'yes' : 'no'" 2) "yes"))))
+          (user-error "Nothing picked"))
       (unless picked
         (ignore-errors (kdb-web-js "(window.__kdbPickCancel && window.__kdbPickCancel(), 'stopped')" 2)))))
   (message nil)
@@ -1233,19 +1271,17 @@ Waits until it does; else signals an error saying what's there.  For ERT."
   "Check that the element LOC isn't there or isn't visible (a spinner gone)."
   (let ((script (format "(() => { %s const e = find(%s); return e && shown(e) ? 'there' : 'gone'; })()"
                         kdb-web--find-js (json-encode loc))))
-    (kdb-web--waiting
-      (with-timeout (kdb-web-timeout (error "%s is still there after %ss" (kdb-web--describe loc) kdb-web-timeout))
-        (while (not (equal (kdb-web-js script 5) "gone")) (kdb-web--pause 0.1))))
+    (unless (kdb-web--poll kdb-web-timeout 0.1 (lambda () (equal (kdb-web-js script 5) "gone")))
+      (error "%s is still there after %ss" (kdb-web--describe loc) kdb-web-timeout))
     t))
 
 ;;;###autoload
 (defun kdb-web-expect-url (regexp)
   "Check that the page's URL matches REGEXP, waiting until it does."
   (let (url)
-    (kdb-web--waiting
-      (with-timeout (kdb-web-timeout (error "URL is %s, not matching %s" url regexp))
-        (while (not (string-match-p regexp (setq url (kdb-web-js "location.href" 5))))
-          (kdb-web--pause 0.1))))
+    (unless (kdb-web--poll kdb-web-timeout 0.1
+                           (lambda () (string-match-p regexp (setq url (kdb-web-js "location.href" 5)))))
+      (error "URL is %s, not matching %s" url regexp))
     t))
 
 ;;;; What the page did
