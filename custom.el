@@ -8,15 +8,13 @@
    '("b43078c9caeb9f3abd840d6e8c70c3074d25192f422d294b158d158feff187a8"
      "1b91119dbb7248381624152b3ac9eabdaf050bbecf1ddc63607948f7739172d7" default))
  '(package-selected-packages
-   '(acme-theme agent-review agent-shell agent-shell-attention agent-shell-hq
-                angular-mode cape compat corfu cperl-mode csv-mode
-                dictionary diff-hl eat editorconfig eglot eglot-booster
-                elixir-ts-mode exec-path-from-shell faceup
-                fleury-theme flymake hl-todo less-css-mode lua-mode marginalia
-                markdown-mode markdown-ts-mode memmet-mode multiple-cursors
+   '(acme-theme agent-review agent-shell agent-shell-attention angular-mode
+                cape compat corfu csv-mode diff-hl eat editorconfig eglot
+                eglot-booster exec-path-from-shell faceup fleury-theme flymake
+                hl-todo marginalia markdown-mode memmet-mode multiple-cursors
                 orderless org org-appear org-modern peg powershell project
                 tabspaces tempel-collection tramp transient treesit-expand
-                uwu-theme vc-msg verilog-mode wallpaper which-key))
+                uwu-theme vc-msg which-key))
  '(package-vc-selected-packages
    '((fleury-theme :url "https://github.com/kborling/fleury-theme.el")
      (uwu-theme :url "https://github.com/kborling/uwu-theme")
