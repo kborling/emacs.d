@@ -3,8 +3,8 @@
 ;;; Commentary:
 
 ;; Loaded at startup by init.el, so it stays small: agent-shell and its
-;; companions, configured to use the commands in init-claude-workflow.el,
-;; init-claude.el and init-claude-print.el, which load on first use.
+;; companions, configured to use the commands in init-claude-workflow.el
+;; and init-claude.el, which load on first use.
 
 ;;; Code:
 
@@ -40,9 +40,6 @@
                  kdb-claude-start-model kdb-claude-antigravity
                  kdb-claude-reveal-artifact kdb-reveal-in-file-manager kdb-claude-scratch kdb-claude-new-in-folder
                  kdb-claude-review-pr)
-                ("init-claude-print" kdb-claude-print kdb-claude-print-from
-                 kdb-claude-print-continue kdb-claude-print-new
-                 kdb-claude-print-region kdb-claude-print-buffer)
                 ("init-claude" kdb-claude-sync kdb-claude-sync-code-sessions
                  kdb-claude-search kdb-claude-import-export
                  kdb-claude-ask-archive kdb-claude-resume-archived kdb-claude-history kdb-claude-recent kdb-claude-transcript
@@ -212,8 +209,6 @@ agy names them only once a session runs; kept across restarts.")
   (define-key org-mode-map (kbd "C-c '") #'kdb-claude-answer-or-org-edit))
 (with-eval-after-load 'markdown-mode
   (define-key markdown-mode-map (kbd "C-c '") #'kdb-claude-answer-or-markdown-edit))
-;; A bookmarked print session opens before its module has loaded.
-(autoload 'kdb-claude-print--bookmark-jump "init-claude-print")
 
 ;; Session transcripts stay out of recent files (and so out of var/recentf).
 ;; By name: on Windows here `file-in-directory-p' takes a parent of the

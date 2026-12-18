@@ -31,7 +31,6 @@ lisp/
   init-claude-packages.el     Claude at startup: agent-shell & co., keys, background sync
   init-claude-workflow.el     Claude transient over agent-shell: start, send, sessions
   init-claude.el              Claude session archive, history, search, Desktop import
-  init-claude-print.el        Fallback Claude backend over pipes (M-x kdb-claude-print)
   init-org.el                 Org mode, capture templates, org-modern
   init-vc.el                  VC/Git transient menu (Magit-like, built-in VC)
   init-sql.el                 SQL: Azure SQL and PostgreSQL sessions, C-c d menu
@@ -275,7 +274,7 @@ Do this once per machine (e.g. the Windows work machine).
    - runs `npm install -g @agentclientprotocol/claude-agent-acp` and installs the emacs-skills plugin
 
    On Windows these live in `%USERPROFILE%\.claude`, not Emacs's AppData home.  Safe to re-run.
-4. Check it works: `C-c l n` in a project should open a Claude shell.  If agent-shell misbehaves on Windows, `M-x kdb-claude-print` is the pipe-based fallback.
+4. Check it works: `C-c l n` in a project should open a Claude shell.
 5. Optional — bring in claude.ai / Desktop chat history:
    1. claude.ai → Settings → Privacy → Export data; save the emailed `manifest-*.json` to Downloads.
    2. `C-c l i` on the manifest opens its 5 zip links in the browser (they need your login and expire in 24h); let them save next to the manifest.

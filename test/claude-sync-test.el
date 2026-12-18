@@ -768,22 +768,6 @@ Not a stub: `tabulated-list-get-id' is inlined in compiled code."
         (should (eq (zerop status)
                     (not (seq-find (lambda (m) (string-match-p "sync failed" m)) msgs))))))))
 
-(ert-deftest print-filter-splits-only-when-a-line-ends ()
-  (require 'init-claude-print)
-  (let* ((buf (generate-new-buffer " *print test*"))
-         (proc (make-pipe-process :name "print-test" :buffer buf :noquery t))
-         (split (symbol-function 'split-string))
-         (splits 0)
-         lines)
-    (with-current-buffer buf (setq kdb-claude-print--process proc))
-    (cl-letf (((symbol-function 'kdb-claude-print--parse-line) (lambda (l) (push l lines)))
-              ((symbol-function 'split-string) (lambda (&rest args) (cl-incf splits) (apply split args))))
-      (dolist (chunk '("{\"a\":" "\"long" " line\"}\n{\"b\"" ":2}\n"))
-        (kdb-claude-print--filter proc chunk)))
-    (should (equal (nreverse lines) '("{\"a\":\"long line\"}" "{\"b\":2}")))
-    (should (= splits 2))
-    (delete-process proc)
-    (kill-buffer buf)))
 ;; Two machines share the archive's remote: a push first brings in the other's
 ;; sessions, the Emacs session list line by line, prompt histories combined.
 ;; Any other conflict leaves the archive as it was, nothing pushed.
