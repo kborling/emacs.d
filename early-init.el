@@ -21,10 +21,16 @@
         package-quickstart-file (expand-file-name "package-quickstart.el" package-user-dir)
         server-name "neomacs")
   ;; A source build's launcher sets Nix libraries for it (and its WebKit);
-  ;; the programs it starts are this system's, so they don't get them.
-  (dolist (var (split-string (or (getenv "KDB_NEOMACS_ENV") "")))
-    (setenv var nil))
-  (setenv "KDB_NEOMACS_ENV" nil))
+  ;; the programs it starts are this system's, so they don't get them.  A
+  ;; restart runs Emacs with what they get: it gets them back, or its frames
+  ;; can't open (no X11 libraries).
+  (when-let* ((vars (getenv "KDB_NEOMACS_ENV")))
+    (dolist (var (cons "KDB_NEOMACS_ENV" (split-string vars)))
+      (setenv var nil))
+    (advice-add 'kill-emacs :before
+                (lambda (&optional _arg restart)
+                  (when restart (setq process-environment (copy-sequence initial-environment))))
+                '((name . kdb-neomacs-restart-env)))))
 
 ;; Maximize GC threshold during startup, restore after
 (setq gc-cons-threshold most-positive-fixnum
