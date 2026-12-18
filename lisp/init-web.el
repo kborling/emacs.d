@@ -1150,23 +1150,31 @@ prefers-color-scheme styles forced (or inverted, for dark, where it has
 none).  Returns how: site, invert or light.")
 
 (defun kdb-web--theme-dark-p ()
-  "Non-nil if the Emacs theme has a dark background."
+  "Non-nil if the Emacs theme has a dark background.
+Read from a graphical frame: a daemon's own frame has none of the theme's."
   (require 'color)
-  (let ((rgb (ignore-errors (color-name-to-rgb (face-background 'default nil t)))))
-    (if rgb (color-dark-p rgb) (eq (frame-parameter nil 'background-mode) 'dark))))
+  (let* ((frame (if (display-graphic-p) (selected-frame)
+                  (or (seq-find #'display-graphic-p (frame-list)) (selected-frame))))
+         (rgb (ignore-errors (color-name-to-rgb (face-background 'default frame t) frame))))
+    (if rgb (color-dark-p rgb) (eq (frame-parameter frame 'background-mode) 'dark))))
 
-(defvar kdb-web--dark (kdb-web--theme-dark-p)
-  "Whether pages are dark: as the Emacs theme is, until `kdb-web-dark-mode'.")
+(defvar kdb-web--dark 'theme
+  "Whether pages are dark: `theme', as the Emacs theme is, until
+`kdb-web-dark-mode' sets t or nil.")
+
+(defun kdb-web--dark-p ()
+  "Non-nil if pages are to be dark now."
+  (if (eq kdb-web--dark 'theme) (kdb-web--theme-dark-p) kdb-web--dark))
 
 (defun kdb-web--dark-script ()
   "JavaScript putting the page in the current mode."
-  (format "%s(%s, %s)" kdb-web--dark-js (if kdb-web--dark "true" "false")
+  (format "%s(%s, %s)" kdb-web--dark-js (if (kdb-web--dark-p) "true" "false")
           (json-encode (symbol-name kdb-web-dark-style))))
 
 (defun kdb-web--follow-theme (&rest _)
   "Pages dark with a dark Emacs theme, light with a light one, all of them.
 For `enable-theme-functions': S-t, s-T, `load-theme'."
-  (setq kdb-web--dark (kdb-web--theme-dark-p))
+  (setq kdb-web--dark 'theme)
   (when (featurep 'xwidget-internal)
     (dolist (xw (kdb-web--watched))
       (xwidget-webkit-execute-script xw (kdb-web--dark-script)))))
@@ -1179,7 +1187,7 @@ For `enable-theme-functions': S-t, s-T, `load-theme'."
 From Lisp, DARK says which: non-nil dark, nil light; `site', `invert' or
 `auto' also set `kdb-web-dark-style'.  Pages load in the same mode.
 Returns how this page went: site, invert or light."
-  (interactive (list (not kdb-web--dark)))
+  (interactive (list (not (kdb-web--dark-p))))
   (when (memq dark '(site invert auto)) (setq kdb-web-dark-style dark))
   (setq kdb-web--dark (and dark t))
   (dolist (xw (kdb-web--watched))

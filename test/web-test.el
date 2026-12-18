@@ -69,6 +69,25 @@ setTimeout(() => { const d = document.createElement('div'); d.id = 'later'; d.te
        (eql 0 (call-process "python3" nil nil nil "-c"
                             "import gi; gi.require_version('Gtk', '3.0'); gi.require_version('WebKit2', '4.1')"))))
 
+;; Pages follow the theme as it is when they're set up, not as it was when
+;; this file loaded (a daemon loads it before any frame has the theme).
+(ert-deftest web-dark-follows-the-theme-now ()
+  (let ((kdb-web--dark 'theme)
+        (bg (face-background 'default nil t)))
+    (unwind-protect
+        (progn
+          (set-face-background 'default "#111111")
+          (should (kdb-web--dark-p))
+          (should (string-match-p "(true, " (kdb-web--dark-script)))
+          (set-face-background 'default "#fafafa")
+          (should-not (kdb-web--dark-p))
+          ;; Toggled by hand, it stays so until the theme changes.
+          (setq kdb-web--dark t)
+          (should (kdb-web--dark-p))
+          (kdb-web--follow-theme)
+          (should-not (kdb-web--dark-p)))
+      (when bg (set-face-background 'default bg)))))
+
 ;; The URL prompt completes a bare address.
 (ert-deftest web-urls-get-a-scheme ()
   (should (equal (kdb-web--complete-url "localhost:3000/a") "http://localhost:3000/a"))
