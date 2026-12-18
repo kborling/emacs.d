@@ -1986,7 +1986,6 @@ its untrusted text, so there it only says it's disabling the checker."
 
 (global-set-key (kbd "C-c o a") #'org-agenda)
 (global-set-key (kbd "C-c o c") #'org-capture)
-(global-set-key (kbd "C-c o d") #'deft)
 ;; Autoload from org, not init-org: loading org requires init-org, so
 ;; loading init-org directly would run it twice.
 (autoload 'kdb/pandoc-convert "org" nil t)
@@ -2005,7 +2004,6 @@ its untrusted text, so there it only says it's disabling the checker."
                    ("p" . kdb/open-people)))
   (autoload (cdr binding) "org" nil t)
   (global-set-key (kbd (concat "C-c o " (car binding))) (cdr binding)))
-(with-eval-after-load 'deft (require 'org))
 (global-set-key (kbd "C-c o P") #'kdb/pandoc-convert)
 
 ;; EPA — built-in GPG encryption (symmetric, password-based)

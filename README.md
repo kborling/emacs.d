@@ -85,7 +85,6 @@ Small coding models via [Ollama](https://ollama.com), sized for a 4 GB GPU; noth
 - org-modern styling, org-appear
 - Capture templates: todo, notes, journal, meetings, 1:1s, projects, decisions, specs, Ask Claude
 - Refile targets across org files
-- Deft for fast note search (`C-c o d`)
 
 ### Terminal
 - Eshell with custom prompt and toggle (`` C-` ``)
@@ -226,7 +225,6 @@ Where Emacs has WebKit (NEO Emacs on macOS, or built with webview on Linux). Cla
 |-----|--------|
 | `C-c o a` | Org agenda |
 | `C-c o c` | Org capture |
-| `C-c o d` | Deft (note search) |
 | `C-c o M` | Markdown → Org |
 | `C-c o P` | Pandoc convert |
 

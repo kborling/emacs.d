@@ -9,7 +9,7 @@
      "1b91119dbb7248381624152b3ac9eabdaf050bbecf1ddc63607948f7739172d7" default))
  '(package-selected-packages
    '(acme-theme agent-review agent-shell agent-shell-attention agent-shell-hq
-                angular-mode cape compat corfu cperl-mode csv-mode deft
+                angular-mode cape compat corfu cperl-mode csv-mode
                 dictionary diff-hl eat editorconfig eglot eglot-booster
                 elixir-ts-mode exec-path-from-shell faceup
                 fleury-theme flymake hl-todo less-css-mode lua-mode marginalia

@@ -207,26 +207,6 @@ The folder's file is created by the first capture into it."
         org-appear-autokeywords t
         org-appear-inside-latex t))
 
-;; Deft — fast note search and creation
-(use-package deft
-  :ensure t
-  :commands deft
-  :config
-  (setq deft-directory "~/.org"
-        deft-recursive t
-        deft-extensions '("org" "md" "txt")
-        deft-default-extension "org"
-        deft-use-filename-as-title t
-        deft-use-filter-string-for-filename t
-        deft-auto-save-interval 0
-        deft-strip-summary-regexp
-        (concat "\\("
-                "[\n\t]" ;; blank
-                "\\|^#\\+[[:alpha:]_]+:.*$" ;; org-mode metadata
-                "\\|^---$" ;; yaml frontmatter
-                "\\)"))
-  )
-
 ;; Smart word wrapping that preserves tables
 (defun kdb/org-setup-wrapping ()
   "Set up smart word wrapping for org-mode."
