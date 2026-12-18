@@ -43,6 +43,9 @@
 (declare-function xwidget-webkit-goto-uri "xwidget.c")
 (declare-function xwidget-webkit-goto-history "xwidget.c")
 (declare-function xwidget-buffer "xwidget.c")
+(declare-function xwidget-webkit-current-session "xwidget")
+(declare-function xwidget-webkit-edit-mode "xwidget")
+(defvar xwidget-webkit-edit-mode-map)
 (declare-function kdb-claude-show "init-claude-workflow")
 
 (defvar kdb-web-timeout 15
@@ -784,6 +787,24 @@ page's own scripts first.)"
 
 (with-eval-after-load 'xwidget
   (advice-add 'xwidget-webkit-callback :after #'kdb-web--on-load))
+
+;;;; Typing in a page where neomacs hands it the keys (Linux)
+
+(defun kdb-web-yank ()
+  "Paste the last kill into the page's focused field."
+  (interactive)
+  (let ((kdb-web--page (xwidget-webkit-current-session)))
+    (kdb-web-js (format "document.execCommand('insertText', false, %s)"
+                        (json-encode (current-kill 0))))))
+
+;; neomacs on Linux gives a clicked page its keys itself, and Emacs gets
+;; them too: in `xwidget-webkit-mode' letters are commands (r reloads,
+;; g asks a URL), and edit mode's way of passing them on isn't there.
+(with-eval-after-load 'xwidget
+  (unless (fboundp 'xwidget-perform-lispy-event)
+    (defalias 'xwidget-perform-lispy-event #'ignore)
+    (define-key xwidget-webkit-edit-mode-map (kbd "C-y") #'kdb-web-yank)
+    (add-hook 'xwidget-webkit-mode-hook #'xwidget-webkit-edit-mode)))
 
 (defconst kdb-web--watch-js
   "!window.__kdb ? (document.readyState !== 'loading' && location.href !== 'about:blank' ? 'install' : 'wait')
