@@ -28,6 +28,7 @@
 <button onclick=\"setTimeout(() => { throw new Error('boom') })\">Break</button>
 <form onsubmit=\"event.preventDefault(); out('submitted:' + this.elements.namedItem('item').value)\">
   <input name=\"item\" aria-label=\"Item\"> <button type=\"submit\">Add</button></form>
+<a href=\"two.html\" target=\"_blank\">New tab</a>
 <div id=\"own\" oncontextmenu=\"event.preventDefault(); out('own menu')\">Own menu</div>
 <p style=\"display: none\"><b>Hidden</b></p>
 <p id=\"out\">nothing</p>
@@ -96,7 +97,8 @@ setTimeout(() => { const d = document.createElement('div'); d.id = 'later'; d.te
                   ((symbol-function 'xwidget-webkit-execute-script)
                    (lambda (_xw script &optional fun) (web-test--send `((js . ,script)) fun)))
                   ((symbol-function 'xwidget-webkit-goto-uri) (lambda (_xw url) (web-test--send `((goto . ,url)))))
-                  ((symbol-function 'xwidget-webkit-goto-history) (lambda (_xw _n) (web-test--send '((back . t))))))
+                  ((symbol-function 'xwidget-webkit-goto-history) (lambda (_xw _n) (web-test--send '((back . t)))))
+                  ((symbol-function 'xwidget-webkit-title) (lambda (_xw) "")))
           (with-timeout (20 (error "The bridge didn't start"))
             (while (not web-test--port) (accept-process-output web-test--process 0.1)))
           (let ((home (format "http://127.0.0.1:%d/" web-test--port)))
@@ -125,6 +127,25 @@ setTimeout(() => { const d = document.createElement('div'); d.id = 'later'; d.te
             (kdb-web-click "text=Ask")
             (should (equal (kdb-web-text "#out") "yes"))
             (should (equal (kdb-web-dialogs) '("confirm (accepted): Sure?")))
+            ;; One a person sets off (not a kdb-web command) is said no to,
+            ;; unless they asked to say yes to the next.
+            (let ((by-hand "(setTimeout(() => [...document.querySelectorAll('button')].find(b => b.textContent === 'Ask').click(), 50), 'later')"))
+              (kdb-web-js by-hand)
+              (with-timeout (5 (error "No dialog"))
+                (while (< (length (kdb-web-dialogs)) 2) (kdb-web--pause 0.05)))
+              (should (equal (kdb-web-text "#out") "no"))
+              (should (equal (car (last (kdb-web-dialogs))) "confirm (dismissed): Sure?"))
+              (should (equal (kdb-web-js "window.__kdb.ask") "dialog"))
+              (kdb-web-js "(window.__kdb.ask = null, 'ok')")
+              (kdb-web-accept-next-dialog)
+              (kdb-web-js by-hand)
+              (with-timeout (5 (error "No dialog"))
+                (while (< (length (kdb-web-dialogs)) 3) (kdb-web--pause 0.05)))
+              (should (equal (kdb-web-text "#out") "yes")))
+            ;; A link for a new window opens in this page.
+            (kdb-web-click "text=New tab")
+            (should (equal (kdb-web-text "h1") "Page two"))
+            (kdb-web-back)
             (kdb-web-click "text=Fetch")
             (should (kdb-web-wait-idle))
             (should (equal (kdb-web-text "#out") "got 7"))

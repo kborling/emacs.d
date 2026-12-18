@@ -176,6 +176,15 @@ In the history list (`C-c l h`): `RET` open, `u` resume (imported chats continue
 
 `C-c '` (no transient needed) answers the oldest permission request from any session, else jumps to the next waiting session. `M-1`…`M-9` go to a tab.
 
+### Web browser (`C-c w`)
+
+Where Emacs has WebKit (NEO Emacs on macOS, or built with webview on Linux). Claude sessions drive pages too (`lisp/init-web.el`; see CLAUDE.md's "Web pages").
+
+- `C-c w w` opens a URL (a bare address gets `https://`, localhost `http://`), `C-c w p` goes to an open page, `C-c w d` toggles dark pages (they follow the theme)
+- Links to localhost from org, chats or compile output open here
+- In a page: click a field and type; `C-y` pastes (Linux), `M-w` copies the selection, `Esc` leaves the field (the mode line says `typing` while in one)
+- In a page, after `C-c`: `g` go to, `r` reload, `b`/`f` back/forward, `w` copy the URL, `s` find, `i` inspect an element (or right-click), `d` dark, `y` say yes to the page's next question (questions you set off are said no to, and Emacs tells you), `p` pages, `k` close
+
 ### Panes and tabs
 
 - `M-o` goes to the next pane; then `o` keeps going, and a digit goes to the pane with that number in its mode line (shown when a tab has more than one pane)

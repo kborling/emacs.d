@@ -2702,17 +2702,35 @@ Set in personal.el, e.g. (setq kdb-evil-project-list \\='(\"/path/to/project\"))
 (require 'init-claude-packages)
 
 ;; Web pages from Lisp, Playwright-like, where Emacs has WebKit (NEO Emacs on
-;; macOS): for testing sites locally, by hand, by agents or in ERT
-;; (lisp/init-web.el, loaded on first use).
-(dolist (fn '(kdb-web-open kdb-web-goto kdb-web-back kdb-web-reload kdb-web-snapshot kdb-web-text
+;; macOS, or built with webview on Linux): for testing sites locally, by
+;; hand, by agents or in ERT (lisp/init-web.el, loaded on first use).
+(dolist (fn '(kdb-web-open kdb-web-goto kdb-web-back kdb-web-forward kdb-web-reload kdb-web-close kdb-web-pages
+              kdb-web-snapshot kdb-web-text kdb-web-copy kdb-web-copy-url kdb-web-find kdb-web-blur
               kdb-web-click kdb-web-dblclick kdb-web-hover kdb-web-fill kdb-web-type kdb-web-press
-              kdb-web-select kdb-web-check kdb-web-uncheck kdb-web-submit
+              kdb-web-select kdb-web-check kdb-web-uncheck kdb-web-submit kdb-web-accept-next-dialog
               kdb-web-wait kdb-web-wait-idle kdb-web-expect kdb-web-expect-gone kdb-web-expect-url kdb-web-inspect kdb-web-locator
-              kdb-web-console kdb-web-errors kdb-web-dialogs kdb-web-network kdb-web-screenshot kdb-web-dark-mode kdb-web-js))
+              kdb-web-console kdb-web-errors kdb-web-dialogs kdb-web-network kdb-web-screenshot kdb-web-dark-mode kdb-web-js
+              kdb-web-browse-url))
   ;; Those for M-x as well (M-x kdb-web-open asks for the URL and shows it).
   (autoload fn "init-web" nil
-            (memq fn '(kdb-web-dark-mode kdb-web-open kdb-web-goto kdb-web-back kdb-web-reload kdb-web-snapshot kdb-web-inspect
+            (memq fn '(kdb-web-dark-mode kdb-web-open kdb-web-goto kdb-web-back kdb-web-forward kdb-web-reload
+                       kdb-web-close kdb-web-pages kdb-web-copy kdb-web-copy-url kdb-web-find kdb-web-blur
+                       kdb-web-accept-next-dialog kdb-web-snapshot kdb-web-inspect
                        kdb-web-console kdb-web-errors kdb-web-dialogs kdb-web-network kdb-web-screenshot))))
+(autoload 'kdb-web-with "init-web" nil nil 'macro)
+;; Its keys in pages, and pages opened other ways, need it loaded.
+(with-eval-after-load 'xwidget (require 'init-web))
+(defvar-keymap kdb-web-map
+  :doc "The web browser, on C-c w."
+  "w" #'kdb-web-open
+  "p" #'kdb-web-pages
+  "d" #'kdb-web-dark-mode)
+(keymap-global-set "C-c w" kdb-web-map)
+;; Local sites' links (org, agent-shell, compile output) open here.
+(when (featurep 'xwidget-internal)
+  (with-eval-after-load 'browse-url
+    (add-to-list 'browse-url-handlers
+                 '("\\`https?://\\(localhost\\|127\\.0\\.0\\.1\\|\\[::1\\]\\)\\(:\\|/\\|\\'\\)" . kdb-web-browse-url))))
 
 ;; Compiled code.  Interpreted, each lambda is macroexpanded again every
 ;; time it's made, and the mode line, tab bar and timers make them on

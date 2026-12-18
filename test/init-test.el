@@ -745,7 +745,8 @@
   ;; Emacs's own commands keep their behaviour.
   (dolist (cmd '(windmove-up split-window-below delete-window))
     (should-not (get cmd 'repeat-map)))
-  (should-not (keymap-lookup nil "C-c w")))
+  ;; C-c w, the old pane grid, is the web browser's now.
+  (should (eq (keymap-lookup nil "C-c w w") #'kdb-web-open)))
 
 (ert-deftest panes-are-numbered-and-chosen-by-number ()
   (delete-other-windows)

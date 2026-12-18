@@ -36,6 +36,7 @@
 ;;; Code:
 
 (require 'json)
+(require 'format-spec)
 
 (declare-function xwidget-webkit-browse-url "xwidget")
 (declare-function xwidget-webkit-last-session "xwidget")
@@ -46,6 +47,10 @@
 (declare-function xwidget-webkit-current-session "xwidget")
 (declare-function xwidget-webkit-edit-mode "xwidget")
 (defvar xwidget-webkit-edit-mode-map)
+(defvar xwidget-webkit-mode-map)
+(defvar xwidget-webkit-buffer-name-format)
+(declare-function xwidget-webkit-uri "xwidget.c")
+(declare-function xwidget-webkit-title "xwidget.c")
 (declare-function kdb-claude-show "init-claude-workflow")
 
 (defvar kdb-web-timeout 15
@@ -60,14 +65,34 @@ Playwright dismisses them.  Either way they're kept for
 
 (defvar kdb-web--page nil
   "When non-nil, the WebKit view the commands act on, not the last one.
-Bound around answering a page's right-click menu.")
+Bound by `kdb-web-with', and around answering a page's right-click menu.")
+
+(defvar kdb-web--pages)
+
+(defvar kdb-web--owners nil
+  "(VIEW . SESSION-ID) for each page a Claude session opened.")
+
+(defun kdb-web--owned (id)
+  "The live page Claude session ID opened, or nil."
+  (setq kdb-web--owners (seq-filter (lambda (o) (kdb-web--live-p (car o))) kdb-web--owners))
+  (car (rassoc id kdb-web--owners)))
+
+(defmacro kdb-web-with (id &rest body)
+  "Run BODY on the page Claude session ID opened (with `kdb-web-open').
+So sessions each work their own page, not the last one anyone opened."
+  (declare (indent 1) (debug t))
+  `(let ((kdb-web--page (or (kdb-web--owned ,id)
+                            (user-error "Session %s has no page: (kdb-web-open URL %S) first" ,id ,id))))
+     ,@body))
 
 (defun kdb-web--session ()
-  "The WebKit view the commands act on: the last one opened."
+  "The WebKit view the commands act on: the one `kdb-web-with' names, else
+the one in the current buffer, else the last one opened."
   (unless (featurep 'xwidget-internal)
     (user-error "This Emacs has no WebKit (xwidgets): NEO Emacs on macOS has it, and on Linux built with webview"))
   (require 'xwidget)
   (or kdb-web--page
+      (and (derived-mode-p 'xwidget-webkit-mode) (xwidget-webkit-current-session))
       (xwidget-webkit-last-session)
       (user-error "No web page open: (kdb-web-open URL) first")))
 
@@ -104,11 +129,13 @@ soon as a key was pressed during a wait."
 (defun kdb-web-js (expr &optional timeout)
   "Evaluate JavaScript EXPR in the page and return its value.
 Waits for it at most TIMEOUT seconds (`kdb-web-timeout').  Strings and
-numbers come back as they are."
+numbers come back as they are.  A dialog it sets off is answered as
+`kdb-web-accept-dialogs' says (one a person sets off, they're asked)."
   (let ((xw (kdb-web--session))
         (box nil))
     (xwidget-webkit-execute-script
-     xw (format "(function () { return (%s); })()" expr)
+     xw (format "(function () { const k = window.__kdb; if (k) k.driven = true;
+  try { return (%s); } finally { if (k) k.driven = false; } })()" expr)
      (lambda (value) (setq box (list value))))
     (kdb-web--waiting
       (with-timeout ((or timeout kdb-web-timeout)
@@ -153,9 +180,24 @@ numbers come back as they are."
   // Back to a page from the back/forward cache: here again, its state kept.
   addEventListener('pageshow', () => { k.leaving = false; });
   %s;
-  window.alert = m => { keep(k.dialogs, 'alert: ' + m); };
-  window.confirm = m => { keep(k.dialogs, 'confirm (' + (k.accept ? 'accepted' : 'dismissed') + '): ' + m); return k.accept; };
-  window.prompt = (m, d) => { keep(k.dialogs, 'prompt (' + (k.accept ? 'accepted' : 'dismissed') + '): ' + m); return k.accept ? (d || '') : null; };
+  // A dialog a kdb-web command set off is answered as it says; one a person
+  // set off is said no to, unless they asked to accept the next (C-c y),
+  // and Emacs tells them what it asked.
+  const answer = (kind, m) => {
+    const yes = k.driven ? k.accept : k.acceptNext;
+    if (!k.driven) { k.acceptNext = false; if (!k.ask) k.ask = 'dialog'; }
+    keep(k.dialogs, kind + (kind === 'alert' ? '' : ' (' + (yes ? 'accepted' : 'dismissed') + ')') + ': ' + m);
+    return yes;
+  };
+  window.alert = m => { answer('alert', m); };
+  window.confirm = m => answer('confirm', m);
+  window.prompt = (m, d) => answer('prompt', m) ? (d || '') : null;
+  // No new windows here: a link or window.open for one opens in this page.
+  addEventListener('click', e => {
+    const a = !e.defaultPrevented && e.target.closest && e.target.closest('a[target][href]');
+    if (a && !/^_(self|top|parent)$/i.test(a.target)) { e.preventDefault(); location.assign(a.href); }
+  });
+  window.open = url => { if (url) location.assign(new URL(url, location.href).href); return null; };
   return 'installed';
 })"
   "Keep the page's console, errors, fetch/XHR requests and dialogs, once;
@@ -248,7 +290,8 @@ the page isn't being left, a second on it is taken as that."
                       (and id (equal state "complete")
                            (or (not (equal id old)) (> (- (float-time) start) 1)))))
           (kdb-web--pause 0.03)))))
-  (kdb-web--instrument))
+  (kdb-web--instrument)
+  (kdb-web--name (kdb-web--session)))
 
 (defun kdb-web--settle (old)
   "After an action on page OLD: if it set off loading another, wait for that.
@@ -309,7 +352,9 @@ A bare address is completed: localhost or an IP with http://, else https://."
 (defun kdb-web-open (url &optional session show)
   "Open URL in a WebKit view, wait for it, and return its buffer's name.
 From Lisp you stay where you are, and it waits for the page; with
-SESSION, a Claude session's id, it shows beside that session.  With
+SESSION, a Claude session's id, it shows beside that session and is
+that session's page (see `kdb-web-with'): opened again, it goes to URL
+there rather than opening another.  With
 SHOW, as from M-x, it shows here and doesn't wait.  Right-clicking in
 the page offers Inspect element and Copy locator (shift+right-click, or
 a page's own right-click menu, comes first)."
@@ -317,14 +362,24 @@ a page's own right-click menu, comes first)."
   (unless (featurep 'xwidget-internal)
     (user-error "This Emacs has no WebKit (xwidgets): NEO Emacs on macOS has it, and on Linux built with webview"))
   (require 'xwidget)
-  (save-window-excursion (xwidget-webkit-browse-url url t))
-  (kdb-web--watch-start)
-  (let ((buf (xwidget-buffer (xwidget-webkit-last-session))))
-    (if show
-        (pop-to-buffer-same-window buf) ; it loads as you watch; Emacs is yours
-      (when session (kdb-claude-show session buf))
-      (kdb-web--wait-load nil))
-    (buffer-name buf)))
+  (let ((own (and session (kdb-web--owned session))))
+    (if own                             ; a session keeps one page
+        (let ((kdb-web--page own))
+          (kdb-claude-show session (xwidget-buffer own))
+          (kdb-web-goto url))
+      (save-window-excursion (xwidget-webkit-browse-url (kdb-web--complete-url url) t))
+      (setq own (xwidget-webkit-last-session))
+      (when session (push (cons own session) kdb-web--owners))
+      (kdb-web--watch-start)
+      (let ((kdb-web--page own))
+        (if show
+            (pop-to-buffer-same-window (xwidget-buffer own)) ; it loads as you watch
+          (when session
+            (condition-case err (kdb-claude-show session (xwidget-buffer own))
+              (error (let ((kill-buffer-query-functions nil)) (kill-buffer (xwidget-buffer own)))
+                     (signal (car err) (cdr err)))))
+          (kdb-web--wait-load nil))))
+    (buffer-name (xwidget-buffer own))))
 
 ;;;###autoload
 (defun kdb-web-goto (url)
@@ -354,6 +409,91 @@ a page's own right-click menu, comes first)."
     (kdb-web-js "(location.reload(), 'reloading')")
     (kdb-web--wait-load old))
   (kdb-web-js "location.href"))
+
+;;;###autoload
+(defun kdb-web-forward ()
+  "Go forward a page, wait for it, and return where it is."
+  (interactive)
+  (let ((old (kdb-web--page-id)))
+    (kdb-web-js "(history.forward(), 'going')")
+    (kdb-web--wait-load old))
+  (kdb-web-js "location.href"))
+
+;;;###autoload
+(defun kdb-web-close ()
+  "Close the page, without asking."
+  (interactive)
+  (let ((kill-buffer-query-functions nil))
+    (kill-buffer (xwidget-buffer (kdb-web--session)))))
+
+;;;###autoload
+(defun kdb-web-pages ()
+  "The open pages, a line each: buffer, URL, and the session that opened it.
+From M-x, choose one to show."
+  (interactive)
+  (require 'xwidget)
+  (let* ((pages (seq-filter #'kdb-web--live-p
+                            (seq-uniq (append (mapcar #'car kdb-web--owners) kdb-web--pages
+                                              (delq nil (list (xwidget-webkit-last-session)))))))
+         (lines (mapcar (lambda (xw)
+                          (format "%s  %s%s" (buffer-name (xwidget-buffer xw)) (xwidget-webkit-uri xw)
+                                  (if-let* ((id (cdr (assq xw kdb-web--owners)))) (format "  (session %s)" id) "")))
+                        pages)))
+    (if (not (called-interactively-p 'any))
+        (if lines (string-join lines "\n") "(none)")
+      (unless pages (user-error "No web page open"))
+      (let ((line (completing-read "Page: " lines nil t)))
+        (pop-to-buffer (xwidget-buffer (nth (seq-position lines line) pages)))))))
+
+;;;###autoload
+(defun kdb-web-copy-url ()
+  "Copy the page's URL and return it."
+  (interactive)
+  (let ((url (kdb-web-js "location.href")))
+    (kill-new url)
+    (when (called-interactively-p 'any) (message "Copied %s" url))
+    url))
+
+;;;###autoload
+(defun kdb-web-copy ()
+  "Copy the text selected in the page and return it."
+  (interactive)
+  (let ((text (kdb-web-js "String(window.getSelection())")))
+    (if (string-empty-p text)
+        (when (called-interactively-p 'any) (message "Nothing selected in the page"))
+      (kill-new text)
+      (when (called-interactively-p 'any) (message "Copied %d characters" (length text))))
+    text))
+
+(defvar kdb-web--find-last nil "The last text `kdb-web-find' looked for.")
+
+;;;###autoload
+(defun kdb-web-find (text &optional backward)
+  "Find TEXT in the page, after the last match (with BACKWARD, before it),
+select it and scroll to it.  Non-nil if found.  From M-x, RET again
+finds the next; with C-u, the one before."
+  (interactive (list (read-string (format-prompt "Find in page" kdb-web--find-last)
+                                  nil nil kdb-web--find-last)
+                     current-prefix-arg))
+  (setq kdb-web--find-last text)
+  (let ((found (eq t (kdb-web-js (format "window.find(%s, false, %s, true)"
+                                         (json-encode text) (if backward "true" "false"))))))
+    (when (and (called-interactively-p 'any) (not found)) (message "Not found: %s" text))
+    found))
+
+;;;###autoload
+(defun kdb-web-blur ()
+  "Leave the field being typed in: keys stop going into it."
+  (interactive)
+  (kdb-web-js "(document.activeElement && document.activeElement.blur && document.activeElement.blur(), 'ok')"))
+
+;;;###autoload
+(defun kdb-web-accept-next-dialog ()
+  "Say yes to the page's next confirm or prompt (a person's are said no to).
+Then do again what asked it."
+  (interactive)
+  (kdb-web-js "(window.__kdb ? (window.__kdb.acceptNext = true, 'ok') : 'not set up')")
+  (when (called-interactively-p 'any) (message "The page's next question gets a yes: do it again")))
 
 ;;;; Reading it
 
@@ -495,6 +635,10 @@ for `kdb-web-timeout' seconds, as do ACTION's own results that start with
   (let ((script (format "(() => { %s
   const e = find(%s); if (!e) return '!not there'; if (!shown(e)) return '!not visible';
   if (%s && (e.disabled || e.getAttribute('aria-disabled') === 'true')) return '!disabled';
+  const r = e.getBoundingClientRect(), mark = document.createElement('div');
+  mark.style.cssText = 'position:fixed;pointer-events:none;z-index:2147483647;border:2px solid #e8a33d;border-radius:3px;'
+    + 'left:' + (r.left - 3) + 'px;top:' + (r.top - 3) + 'px;width:' + (r.width + 2) + 'px;height:' + (r.height + 2) + 'px';
+  document.documentElement.appendChild(mark); setTimeout(() => mark.remove(), 800);
   return (%s)(e%s); })()"
                         kdb-web--find-js (json-encode loc) (if usable "true" "false") action
                         (mapconcat (lambda (a) (concat ", " (json-encode a))) args "")))
@@ -788,30 +932,56 @@ page's own scripts first.)"
 (with-eval-after-load 'xwidget
   (advice-add 'xwidget-webkit-callback :after #'kdb-web--on-load))
 
-;;;; Typing in a page where neomacs hands it the keys (Linux)
+;;;; Pages as buffers: their keys
 
 (defun kdb-web-yank ()
   "Paste the last kill into the page's focused field."
   (interactive)
-  (let ((kdb-web--page (xwidget-webkit-current-session)))
-    (kdb-web-js (format "document.execCommand('insertText', false, %s)"
-                        (json-encode (current-kill 0))))))
+  (kdb-web-js (format "document.execCommand('insertText', false, %s)"
+                      (json-encode (current-kill 0)))))
 
-;; neomacs on Linux gives a clicked page its keys itself, and Emacs gets
-;; them too: in `xwidget-webkit-mode' letters are commands (r reloads,
-;; g asks a URL), and edit mode's way of passing them on isn't there.
+(defun kdb-web-browse-url (url &rest _)
+  "Show URL in a page here (a `browse-url' handler)."
+  (kdb-web-open url nil t))
+
+(defvar-keymap kdb-web-page-map
+  :doc "A page's commands, on C-c in its buffer."
+  "g" #'kdb-web-goto
+  "r" #'kdb-web-reload
+  "b" #'kdb-web-back
+  "f" #'kdb-web-forward
+  "w" #'kdb-web-copy-url
+  "s" #'kdb-web-find
+  "i" #'kdb-web-inspect
+  "d" #'kdb-web-dark-mode
+  "y" #'kdb-web-accept-next-dialog
+  "p" #'kdb-web-pages
+  "k" #'kdb-web-close)
+
 (with-eval-after-load 'xwidget
+  (setq xwidget-webkit-buffer-name-format "*web: %T*")
+  (keymap-set xwidget-webkit-mode-map "C-c" kdb-web-page-map)
+  (keymap-set xwidget-webkit-mode-map "M-w" #'kdb-web-copy)
+  (keymap-set xwidget-webkit-mode-map "<escape>" #'kdb-web-blur)
+  ;; Closing a page doesn't ask (through emacsclient the question held up Emacs).
+  (advice-add 'xwidget-kill-buffer-query-function :before-until
+              (lambda () (derived-mode-p 'xwidget-webkit-mode)))
+  ;; neomacs on Linux gives a clicked page its keys itself, and Emacs gets
+  ;; them too: in `xwidget-webkit-mode' letters are commands (r reloads,
+  ;; g asks a URL), and edit mode's way of passing them on isn't there.
   (unless (fboundp 'xwidget-perform-lispy-event)
     (defalias 'xwidget-perform-lispy-event #'ignore)
-    (define-key xwidget-webkit-edit-mode-map (kbd "C-y") #'kdb-web-yank)
+    (keymap-set xwidget-webkit-edit-mode-map "C-y" #'kdb-web-yank)
     (add-hook 'xwidget-webkit-mode-hook #'xwidget-webkit-edit-mode)))
 
 (defconst kdb-web--watch-js
   "!window.__kdb ? (document.readyState !== 'loading' && location.href !== 'about:blank' ? 'install' : 'wait')
-  : window.__kdb.ask ? (a => (window.__kdb.ask = null, a))(window.__kdb.ask) : 'ok'"
-  "What the watch asks a page: was its menu used (inspect, locator), or is
-it still to be set up: a page from before this file was loaded, or one
-still loading, set up (dark, say) once its HTML is in, not its images.")
+  : window.__kdb.ask ? (a => (window.__kdb.ask = null, a))(window.__kdb.ask)
+  : (e => e && (e.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(e.tagName)) ? 'typing' : 'ok')(document.activeElement)"
+  "What the watch asks a page: was its menu used (inspect, locator) or did
+it ask a question (dialog); is it still to be set up: a page from before
+this file was loaded, or one still loading, set up (dark, say) once its
+HTML is in, not its images; else is a field focused (typing) or not (ok).")
 
 (defvar kdb-web--watch-timer nil
   "Ten times a second while a page is open: `kdb-web--watch'.")
@@ -846,20 +1016,48 @@ Stops once no page is left."
   "Act on page XW's ANSWER to `kdb-web--watch-js'."
   (pcase answer
     ("install" (xwidget-webkit-execute-script xw (kdb-web--instrument-script)))
+    ((or "typing" "ok") (kdb-web--typing xw (equal answer "typing")) (kdb-web--name xw))
     ;; Not from inside the page's callback: what's done waits on the page.
-    ((or "inspect" "locator") (run-at-time 0 nil #'kdb-web--menu-chosen xw answer))))
+    ((or "inspect" "locator" "dialog") (run-at-time 0 nil #'kdb-web--menu-chosen xw answer))))
+
+(defun kdb-web--name (xw)
+  "Name page XW's buffer for its title, once it has one (on a first load
+the title can come after the load's end, when xwidget.el names it)."
+  (let ((title (xwidget-webkit-title xw)))
+    (unless (string-empty-p title)
+      (with-current-buffer (xwidget-buffer xw)
+        (let ((name (format-spec xwidget-webkit-buffer-name-format
+                                 `((?T . ,title) (?U . ,(xwidget-webkit-uri xw))))))
+          (unless (string-prefix-p name (buffer-name))
+            (rename-buffer name t)))))))
+
+(defun kdb-web--typing (xw on)
+  "Show in page XW's mode line whether a field in it has focus (ON)."
+  (with-current-buffer (xwidget-buffer xw)
+    (unless (eq (and mode-line-process t) on)
+      (setq mode-line-process (and on (propertize " typing" 'face 'warning
+                                                  'help-echo "Keys go into the page's field: Esc leaves it")))
+      (force-mode-line-update))))
 
 (defun kdb-web--menu-chosen (xw ask)
-  "Do what page XW's right-click menu asked: ASK is inspect or locator.
-Inspect shows the element in a buffer; locator copies one for it."
+  "Do what page XW asked: ASK is inspect or locator, from its right-click
+menu, or dialog.  Inspect shows the element in a buffer; locator copies
+one for it; dialog says what the page asked and how it was answered."
   (let ((kdb-web--page xw)
         (kdb-web--answering t))
     (condition-case err
-        (if (equal ask "locator")
-            (let ((loc (kdb-web-locator "[data-kdb-picked]")))
-              (kill-new loc)
-              (message "Copied %s" loc))
-          (kdb-web--show "*kdb-web inspect*" (kdb-web-inspect "[data-kdb-picked]")))
+        (pcase ask
+          ("locator"
+           (let ((loc (kdb-web-locator "[data-kdb-picked]")))
+             (kill-new loc)
+             (message "Copied %s" loc)))
+          ("dialog"
+           (let ((last (car (last (kdb-web-dialogs)))))
+             (message "Page: %s%s" last
+                      (if (string-match-p "dismissed" last)
+                          (substitute-command-keys "  (\\<xwidget-webkit-mode-map>\\[kdb-web-accept-next-dialog] to say yes next time, then do it again)")
+                        ""))))
+          (_ (kdb-web--show "*kdb-web inspect*" (kdb-web-inspect "[data-kdb-picked]"))))
       (error (message "kdb-web: %s" (error-message-string err))))))
 
 (defun kdb-web--watch-start ()
@@ -1064,18 +1262,22 @@ time), then everything it loaded, scripts and images too (kind, URL, time)."
 ;;;###autoload
 (defun kdb-web-screenshot (&optional file)
   "Save the part of the screen showing the page to FILE (a temporary PNG)
-and return its name.  macOS only, with the page showing: open it with a
-session id.  macOS asks once to let Emacs record the screen."
+and return its name.  The page must be showing: open it with a session
+id.  macOS (screencapture; it asks once to let Emacs record the screen)
+or X11 with maim."
   (interactive)
-  (unless (eq system-type 'darwin) (user-error "Screenshots are macOS only (screencapture)"))
   (let* ((buf (xwidget-buffer (kdb-web--session)))
          (win (or (get-buffer-window buf t) (user-error "The page isn't showing: open it with your session id")))
-         (edges (window-absolute-pixel-edges win))
          (file (expand-file-name (or file (make-temp-file "kdb-web-" nil ".png")))))
-    (pcase-let ((`(,left ,top ,right ,bottom) edges))
-      (unless (eql 0 (call-process "screencapture" nil nil nil "-x" "-R"
-                                   (format "%d,%d,%d,%d" left top (- right left) (- bottom top)) file))
-        (error "screencapture failed")))
+    (pcase-let ((`(,left ,top ,right ,bottom) (window-inside-absolute-pixel-edges win)))
+      (unless (eql 0 (cond ((eq system-type 'darwin)
+                            (call-process "screencapture" nil nil nil "-x" "-R"
+                                          (format "%d,%d,%d,%d" left top (- right left) (- bottom top)) file))
+                           ((executable-find "maim")
+                            (call-process "maim" nil nil nil "-g"
+                                          (format "%dx%d+%d+%d" (- right left) (- bottom top) left top) file))
+                           (t (user-error "No screenshot tool: macOS's screencapture, or maim on X11"))))
+        (error "Screenshot failed")))
     (when (called-interactively-p 'any) (message "Saved %s" file))
     file))
 
