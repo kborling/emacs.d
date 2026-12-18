@@ -980,7 +980,8 @@ page's own scripts first.)"
   (keymap-set xwidget-webkit-mode-map "<escape>" #'kdb-web-blur)
   ;; Closing a page doesn't ask (through emacsclient the question held up Emacs).
   (advice-add 'xwidget-kill-buffer-query-function :before-until
-              (lambda () (derived-mode-p 'xwidget-webkit-mode)))
+              (lambda () (derived-mode-p 'xwidget-webkit-mode))
+              '((name . kdb-web-close-without-asking)))
   ;; neomacs on Linux gives a clicked page its keys itself, and Emacs gets
   ;; them too: in `xwidget-webkit-mode' letters are commands (r reloads,
   ;; g asks a URL), and edit mode's way of passing them on isn't there.
