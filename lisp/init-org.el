@@ -1,7 +1,7 @@
 ;;; init-org.el --- Org mode configuration -*- lexical-binding: t; -*-
 
 ;;; Commentary:
-;; Complete org-mode setup including templates and contacts
+;; Complete org-mode setup including templates
 
 ;;; Code:
 
@@ -14,7 +14,7 @@ read.  Only existing ones: missing ones make the agenda prompt for each."
   (seq-filter #'file-exists-p
               (mapcar (lambda (f) (expand-file-name f (or dir org-directory)))
                       '("inbox.org" "todo.org" "notes.org" "projects.org" "work.org"
-                        "inbox/" "notes/" "people/" "performance/" "staffing/"))))
+                        "inbox/" "notes/" "performance/" "staffing/"))))
 
 (defun kdb/org-inbox-file (&optional dir)
   "The inbox under DIR (default `org-directory'): inbox.org, else inbox/inbox.org.
@@ -137,11 +137,8 @@ The folder's file is created by the first capture into it."
            "* %?\n%U\n%a\n" :empty-lines 1)
           ("c" "Claude artifact" entry (file kdb/org-inbox-file)
            "* %?\n%U\n#+begin_src markdown\n%x\n#+end_src\n" :empty-lines 1)
-          ;; Management
           ("m" "Meeting" entry (file+olp+datetree "~/.org/work.org")
            "* %? :meeting:\n%U\n** Attendees\n- \n** Notes\n\n** Action Items\n- [ ] \n" :empty-lines 1)
-          ("1" "1:1" entry (file+olp+datetree "~/.org/work.org")
-           "* 1:1 with %? :1on1:\n%U\n** Updates\n\n** Discussion\n\n** Action Items\n- [ ] \n" :empty-lines 1)
           ("p" "Project" entry (file+olp "~/.org/projects.org" "Active")
            "* %?\nDEADLINE: %^{Target date}t\n:PROPERTIES:\n:STATUS: planning\n:OWNER: \n:END:\n%U\n** Overview\n\n** Requirements\n\n** Tasks\n- [ ] \n" :empty-lines 1)
           ("d" "Decision" entry (file "~/.org/decisions.org")
@@ -215,8 +212,6 @@ The folder's file is created by the first capture into it."
               truncate-lines nil))
 
 (add-hook 'org-mode-hook #'kdb/org-setup-wrapping)
-
-(load (expand-file-name "org-contacts-simple" user-emacs-directory) nil t)
 
 ;; Scratch notes — draft in a throwaway buffer, file into org when done
 (defun kdb/note-new (&optional with-template)

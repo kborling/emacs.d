@@ -34,7 +34,6 @@ lisp/
   init-org.el                 Org mode, capture templates, org-modern
   init-vc.el                  VC/Git transient menu (Magit-like, built-in VC)
   init-sql.el                 SQL: Azure SQL and PostgreSQL sessions, C-c d menu
-  init-terminal.el            Terminal/tmux optimizations
 ```
 
 ## Features
@@ -67,7 +66,7 @@ Every session can read the archive (`~/.claude-archive`, via `permissions.additi
 
 ### Org Mode
 - org-modern styling, org-appear
-- Capture templates: todo, notes, journal, meetings, 1:1s, projects, decisions, specs, Ask Claude
+- Capture templates: todo, notes, journal, meetings, projects, decisions, specs, Ask Claude
 - Refile targets across org files
 
 ### Terminal
@@ -212,7 +211,7 @@ Where Emacs has WebKit (NEO Emacs on macOS, or built with webview on Linux). Cla
 | `C-c o M` | Markdown → Org |
 | `C-c o P` | Pandoc convert |
 
-Capture templates: `t` todo, `n` note, `j` journal, `w` work, `l` link, `c` artifact, `m` meeting, `1` 1:1, `p` project, `d` decision, `s` spec, `a` Ask Claude.
+Capture templates: `t` todo, `n` note, `j` journal, `w` work, `l` link, `c` artifact, `m` meeting, `p` project, `d` decision, `s` spec, `a` Ask Claude.
 
 ### .NET (`C-c n`)
 

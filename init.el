@@ -1990,17 +1990,7 @@ its untrusted text, so there it only says it's disabling the checker."
 (autoload 'kdb/pandoc-convert "org" nil t)
 (autoload 'kdb/markdown-export "org" nil t)
 (dolist (binding '(("M" . kdb/markdown-to-org) ("o" . kdb/note-new)
-                   ("RET" . kdb/note-capture) ("n" . kdb/add-contact)
-                   ("m" . kdb/add-meeting-note) ("1" . kdb/log-1on1)
-                   ("w" . kdb/log-win) ("i" . kdb/log-issue)
-                   ("F" . kdb/log-feedback) ("u" . kdb/log-followup)
-                   ("G" . kdb/set-goals) ("v" . kdb/view-person)
-                   ("V" . kdb/view-person-all-years) ("r" . kdb/review-prep)
-                   ("!" . kdb/attention) ("D" . kdb/daily-notes)
-                   ("W" . kdb/weekly-review) ("f" . kdb/search-all)
-                   ("j" . kdb/find-contact) ("s" . kdb/search-contacts)
-                   ("C" . kdb/open-contacts) ("N" . kdb/open-notes)
-                   ("p" . kdb/open-people)))
+                   ("RET" . kdb/note-capture)))
   (autoload (cdr binding) "org" nil t)
   (global-set-key (kbd (concat "C-c o " (car binding))) (cdr binding)))
 (global-set-key (kbd "C-c o P") #'kdb/pandoc-convert)
@@ -2048,9 +2038,6 @@ its untrusted text, so there it only says it's disabling the checker."
 (global-set-key (kbd "C-c s e") #'kdb-encrypt-file)
 (global-set-key (kbd "C-c s d") #'kdb-decrypt-file)
 (global-set-key (kbd "C-c s c") #'epa-dired-do-encrypt)
-
-(unless (or (display-graphic-p) (daemonp))
-  (require 'init-terminal))
 
 
 
@@ -2507,9 +2494,7 @@ function keeps the tab number first for those that look for it."
   ;; Each tab: a drawing of its panes, coloured by what their sessions are at.
   (add-to-list 'tab-bar-tab-name-format-functions #'kdb-tab-name-layout t)
   ;; M-1..M-8 go to that tab, M-9 the last, M-0 the one you were just in.
-  ;; Not in terminal Emacs, where M-digits split windows (init-terminal).
-  (unless (bound-and-true-p kdb-terminal-mode)
-    (customize-set-variable 'tab-bar-select-tab-modifiers '(meta))))
+  (customize-set-variable 'tab-bar-select-tab-modifiers '(meta)))
 
 ;; One workspace (tab) per project, each with its own windows and buffer
 ;; list, so C-x b only offers this project's buffers.  Nothing is written
