@@ -159,8 +159,6 @@ itself shows messages as usual.  For `set-message-functions'."
 ;; since use-package installs while compiling, and GNU Emacs compiled them.
 (when kdb-neomacs-p
   (require 'package-vc)        ; package too; custom.el's lists apply as they load
-  ;; Before anything installed loads evil, as compiling evil-collection does.
-  (setq evil-want-keybinding nil)
   (dolist (pkg package-selected-packages)
     (unless (or (package-installed-p pkg) (assq pkg package-vc-selected-packages))
       (condition-case err (package-install pkg)
@@ -2585,70 +2583,6 @@ A daemon keeps running, and has nothing to save from afterwards."
   (advice-add 'tabspaces--save-session-smart :before-while #'kdb-tabs--may-save)
   (add-hook 'delete-frame-functions #'kdb-tabs--save-closing-frame))
 
-
-;; Evil Mode (Vim Emulation) =============================== ;;
-
-(use-package evil
-  :ensure t
-  :defer t
-  :init
-  (setq evil-want-integration t
-        evil-want-keybinding nil
-        evil-want-C-u-scroll t
-        evil-undo-system 'undo-redo
-        evil-respect-visual-line-mode t)
-  :config
-  (evil-set-leader 'normal (kbd "SPC")))
-
-(use-package evil-collection
-  :ensure t
-  :after evil
-  :config
-  (evil-collection-init)
-  ;; It deletes these from `special-mode-map' itself, for every buffer, so
-  ;; g stopped refreshing lists (Claude history, Dired-like modes) outside
-  ;; evil too.  Evil's own state maps come first, so its buffers keep its keys.
-  (define-key special-mode-map "g" #'revert-buffer)
-  (define-key special-mode-map "h" #'describe-mode)
-  (define-key special-mode-map "?" #'describe-mode)
-  (define-key special-mode-map "0" #'digit-argument))
-
-(defvar kdb-evil-buffer-list nil
-  "List of buffer patterns where 'evil-mode' is enabled.")
-
-(defvar kdb-evil-project-list nil
-  "List of project roots where 'evil-mode' is enabled.
-Set in personal.el, e.g. (setq kdb-evil-project-list \\='(\"/path/to/project\"))")
-
-(defun kdb-evil-toggle ()
-  "Toggle 'evil-mode' globally."
-  (interactive)
-  (if (bound-and-true-p evil-mode)
-      (progn (evil-mode -1) (message "Evil mode disabled"))
-    (evil-mode 1) (message "Evil mode enabled")))
-
-(defun kdb-evil-toggle-buffer ()
-  "Toggle 'evil-local-mode' in current buffer."
-  (interactive)
-  (if (bound-and-true-p evil-local-mode)
-      (progn (evil-local-mode -1) (message "Evil disabled in buffer"))
-    (unless (bound-and-true-p evil-mode) (require 'evil))
-    (evil-local-mode 1) (message "Evil enabled in buffer")))
-
-(defun kdb-evil-auto-enable ()
-  "Auto-enable 'evil-local-mode' based on project or buffer patterns."
-  (when (and (not (minibufferp))
-             (not (bound-and-true-p evil-local-mode)))
-    (let ((file (or buffer-file-name default-directory "")))
-      (when (or (cl-some (lambda (pat) (string-match-p pat (buffer-name))) kdb-evil-buffer-list)
-                (cl-some (lambda (root) (string-prefix-p (expand-file-name root) file)) kdb-evil-project-list))
-        (unless (bound-and-true-p evil-mode) (require 'evil))
-        (evil-local-mode 1)))))
-
-(add-hook 'find-file-hook #'kdb-evil-auto-enable)
-
-(global-set-key (kbd "C-c t v") #'kdb-evil-toggle)
-(global-set-key (kbd "C-c t V") #'kdb-evil-toggle-buffer)
 
 ;; SQL ===================================================== ;;
 ;; Azure SQL and PostgreSQL sessions, scripts and the C-c d menu.

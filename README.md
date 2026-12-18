@@ -93,7 +93,6 @@ Small coding models via [Ollama](https://ollama.com), sized for a 4 GB GPU; noth
 - Clipboard support: macOS (pbcopy), Linux (xclip/xsel/wl-copy), Windows (clip.exe)
 
 ### Other
-- Evil mode (opt-in per project/buffer, `C-c t v`)
 - EPA symmetric encryption (`C-c s e` / `C-c s d`)
 - Smooth pixel scrolling with momentum
 - Runs in [NEO Emacs](https://github.com/eval-exec/neomacs) too, beside GNU Emacs, with its own packages (`elpa-neomacs/`), saved state (`var-neomacs/`) and server (`neomacs`). There: its GPU terminal on `M-x kdb-neo-term` (in the buffer's directory, sized to its window), pane animations, a fade between themes, dimmed inactive panes and desktop notifications on any OS
@@ -267,8 +266,6 @@ Capture templates: `t` todo, `n` note, `j` journal, `w` work, `l` link, `c` arti
 | `C-c e d` | Doctor (check dependencies) |
 | `C-c t t` | Toggle theme |
 | `C-c t f` | Toggle fullscreen |
-| `C-c t v` | Toggle evil mode |
-| `C-c t V` | Toggle evil in buffer |
 | `C-c h n` / `C-c h p` | Next/prev TODO |
 | `C-c h o` | TODO occur |
 | `C-c s e` | Encrypt file |
@@ -308,6 +305,4 @@ Do this once per machine (e.g. the Windows work machine).
 Copy `personal.el.template` to `personal.el` and configure:
 
 - `kdb-sql-connections` — Azure SQL connection list
-- `kdb-evil-project-list` — projects using vim bindings
-- `kdb-location-coordinates` — lat:long for redshift
 - `kdb-claude-export-directory` — Claude Desktop export path

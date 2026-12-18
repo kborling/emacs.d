@@ -29,13 +29,6 @@
 ;;         ("pg-dev" :product postgres :server "pg-dev.postgres.database.azure.com"
 ;;          :database "postgres" :user "db-admins")))
 
-;; Evil mode — enable per-project or per-buffer
-;; (setq kdb-evil-project-list '("/path/to/vim-project"))
-;; (setq kdb-evil-buffer-list '("COMMIT_EDITMSG"))
-
-;; Location for redshift night light (EXWM)
-;; Format: "latitude:longitude"
-;; (setq kdb-location-coordinates "39.9:-82.9")
 
 ;; Machine-specific settings
 ;; (when (string= (system-name) "work-laptop")
