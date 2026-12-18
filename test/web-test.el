@@ -4,7 +4,7 @@
 ;;   -f ert-run-tests-batch-and-exit
 ;;
 ;; test/web-bridge.py stands in for Emacs's xwidget WebKit: a WebKitGTK view
-;; off screen, showing a site it serves on a local port.  Only the three
+;; off screen, showing a site it serves on a local port.  Only the five
 ;; xwidget calls go to it; the rest is the real lisp/init-web.el.  Skipped
 ;; without WebKitGTK's Python bindings and a display (so on Windows).
 
@@ -24,11 +24,14 @@
 <select id=\"size\"><option value=\"small\">Small</option><option value=\"large\">Large</option></select>
 <label><input type=\"checkbox\" id=\"sub\"> Subscribe</label>
 <button onclick=\"out(confirm('Sure?') ? 'yes' : 'no')\">Ask</button>
+<button onclick=\"setTimeout(() => out(confirm('Later?') ? 'later yes' : 'later no'), 100)\">Later</button>
+<button onclick=\"console.log('two\\nlines')\">Lines</button>
 <button onclick=\"console.log('fetching'); fetch('/data.json').then(r => r.json()).then(d => out('got ' + d.n))\">Fetch</button>
 <button onclick=\"setTimeout(() => { throw new Error('boom') })\">Break</button>
 <form onsubmit=\"event.preventDefault(); out('submitted:' + this.elements.namedItem('item').value)\">
   <input name=\"item\" aria-label=\"Item\"> <button type=\"submit\">Add</button></form>
 <a href=\"two.html\" target=\"_blank\">New tab</a>
+<svg width=\"80\" height=\"20\"><a id=\"svglink\" href=\"two.html\" target=\"_blank\"><text x=\"0\" y=\"15\">SVG tab</text></a></svg>
 <div id=\"own\" oncontextmenu=\"event.preventDefault(); out('own menu')\">Own menu</div>
 <p style=\"display: none\"><b>Hidden</b></p>
 <p id=\"out\">nothing</p>
@@ -41,6 +44,8 @@ setTimeout(() => document.getElementById('spinner').remove(), 500);
 setTimeout(() => { const d = document.createElement('div'); d.id = 'later'; d.textContent = 'Loaded later'; document.body.append(d); }, 800);
 </script></body></html>")
     ("two.html" . "<!doctype html><html><head><title>Two</title></head><body><h1>Page two</h1></body></html>")
+    ("csp.html" . "<!doctype html><html><head><title>Strict</title>
+<meta http-equiv=\"Content-Security-Policy\" content=\"style-src 'self'\"></head><body><h1>Strict</h1></body></html>")
     ("data.json" . "{\"n\": 7}")))
 
 (defvar web-test--process nil)
@@ -114,6 +119,51 @@ setTimeout(() => { const d = document.createElement('div'); d.id = 'later'; d.te
   (should-not (kdb-web--ignore-errors (error "swallowed")))
   (should-error (kdb-web--ignore-errors (signal 'kdb-web-stopped nil)) :type 'kdb-web-stopped))
 
+;; A key stops a wait (the person at Emacs comes first) and is given back.
+;; Batch waits with sleep-for: read-event is taken here as Emacs would.
+(ert-deftest web-a-key-stops-a-wait ()
+  (let ((noninteractive nil)
+        (unread-command-events (list ?a)))
+    (should-error (kdb-web--poll 5 0.01 #'ignore) :type 'kdb-web-stopped)
+    (should (equal unread-command-events '(?a)))))
+
+;; Each session works its own page; its id is evaluated once.
+(ert-deftest web-with-names-a-sessions-page ()
+  (let ((kdb-web--owners '((page-a . "s1") (page-b . "s2")))
+        (asked 0))
+    (cl-letf (((symbol-function 'kdb-web--live-p) #'always))
+      (should (eq (kdb-web-with (progn (cl-incf asked) "s2") kdb-web--page) 'page-b))
+      (should (= asked 1))
+      (should-error (kdb-web-with "s3" t) :type 'user-error))))
+
+;; Every script reaches the page as ASCII (neomacs on Linux drops others).
+(ert-deftest web-scripts-are-sent-as-ascii ()
+  (let (sent)
+    (cl-letf (((symbol-function 'xwidget-webkit-execute-script)
+               (lambda (_xw script &optional fun) (setq sent script) (when fun (funcall fun "ok")))))
+      (kdb-web--exec 'xw "'Kévin \U0001F642'")
+      (should (equal sent "'K\\u00e9vin \\ud83d\\ude42'")))))
+
+;; The watch doesn't ask a page again before it answers (or 2s go), and
+;; an answer from a page closed since is let be.
+(ert-deftest web-watch-waits-for-answers ()
+  (let ((kdb-web--asked (make-hash-table :test #'eq))
+        (kdb-web--answering nil)
+        (asked nil) (live t))
+    (cl-letf (((symbol-function 'kdb-web--watched) (lambda () '(xw)))
+              ((symbol-function 'xwidget-buffer) (lambda (_) (current-buffer)))
+              ((symbol-function 'get-buffer-window) #'always)
+              ((symbol-function 'kdb-web--live-p) (lambda (_) live))
+              ((symbol-function 'xwidget-webkit-execute-script)
+               (lambda (_xw _script &optional fun) (push fun asked))))
+      (kdb-web--watch)
+      (kdb-web--watch)
+      (should (= (length asked) 1))
+      (setq live nil)
+      (funcall (car asked) "inspect")                 ; closed: nothing done, no error
+      (kdb-web--watch)
+      (should (= (length asked) 2)))))
+
 ;; The URL prompt completes a bare address.
 (ert-deftest web-urls-get-a-scheme ()
   (should (equal (kdb-web--complete-url "localhost:3000/a") "http://localhost:3000/a"))
@@ -176,10 +226,15 @@ setTimeout(() => { const d = document.createElement('div'); d.id = 'later'; d.te
             (should (equal (kdb-web-dialogs) '("confirm (accepted): Sure?")))
             ;; One a person sets off (not a kdb-web command) is said no to,
             ;; unless they asked to say yes to the next.
+            ;; One set off a moment after the click (after an await) is the click's too.
+            (kdb-web-click "text=Later")
+            (should (kdb-web-expect "#out" "later yes"))
+            (kdb-web-dialogs t)
             (let ((by-hand "(setTimeout(() => [...document.querySelectorAll('button')].find(b => b.textContent === 'Ask').click(), 50), 'later')"))
+              (kdb-web-js "(window.__kdb.drivenUntil = 0, 'ok')")      ; a second on from the last action
               (kdb-web-js by-hand)
               (with-timeout (5 (error "No dialog"))
-                (while (< (length (kdb-web-dialogs)) 2) (kdb-web--pause 0.05)))
+                (while (< (length (kdb-web-dialogs)) 1) (kdb-web--pause 0.05)))
               (should (equal (kdb-web-text "#out") "no"))
               (should (equal (car (last (kdb-web-dialogs))) "confirm (dismissed): Sure?"))
               (should (equal (kdb-web-js "window.__kdb.ask") "dialog"))
@@ -187,12 +242,33 @@ setTimeout(() => { const d = document.createElement('div'); d.id = 'later'; d.te
               (kdb-web-accept-next-dialog)
               (kdb-web-js by-hand)
               (with-timeout (5 (error "No dialog"))
-                (while (< (length (kdb-web-dialogs)) 3) (kdb-web--pause 0.05)))
+                (while (< (length (kdb-web-dialogs)) 2) (kdb-web--pause 0.05)))
               (should (equal (kdb-web-text "#out") "yes")))
             ;; A link for a new window opens in this page.
             (kdb-web-click "text=New tab")
             (should (equal (kdb-web-text "h1") "Page two"))
             (kdb-web-back)
+            ;; An SVG one too, and window.open gives a window (null reads as a popup blocker).
+            (kdb-web-click "#svglink")
+            (should (equal (kdb-web-text "h1") "Page two"))
+            ;; Forward, reload and back, and back without goto-history (neomacs on Linux).
+            (should (equal (kdb-web-back) home))
+            (should (string-suffix-p "/two.html" (kdb-web-forward)))
+            (kdb-web-js "(window.__reloaded = 'no', 'marked')")
+            (should (string-suffix-p "/two.html" (kdb-web-reload)))
+            (should-not (kdb-web-js "window.__reloaded"))
+            (cl-letf (((symbol-function 'xwidget-webkit-goto-history) nil))
+              (should (equal (kdb-web-back) home)))
+            (let ((old (kdb-web--page-id)))
+              (should (equal (kdb-web-js "window.open('two.html') === window ? 'window' : 'not'") "window"))
+              (kdb-web--wait-load old))
+            (should (equal (kdb-web-back) home))
+            ;; Non-ASCII arguments reach the page whole (sent as \\u escapes).
+            (kdb-web-fill "label=Email" "K\u00e9vin \U0001F642")
+            (should (equal (kdb-web-text "#email") "K\u00e9vin \U0001F642"))
+            ;; A console message of several lines is one.
+            (kdb-web-click "text=Lines")
+            (should (member "log: two\nlines" (kdb-web-console)))
             (kdb-web-click "text=Fetch")
             (should (kdb-web-wait-idle))
             (should (equal (kdb-web-text "#out") "got 7"))
@@ -321,14 +397,26 @@ setTimeout(() => { const d = document.createElement('div'); d.id = 'later'; d.te
                                    "/two.html complete"))
                   (kdb-web--pause 0.05)))
               (should (equal (kdb-web-js "window.__kdb ? 'set up' : 'not yet'") "not yet"))
-              (let ((last-input-event '(xwidget-event load-changed xw "load-finished")))
-                (cl-letf (((symbol-function 'kdb-web--live-p) #'always)
+              (require 'xwidget)
+              (let ((last-input-event '(xwidget-event load-changed xw "load-finished"))
+                    (page (generate-new-buffer " page")))
+                (with-current-buffer page
+                  (setq-local xwidget-webkit--progress-update-timer (timer-create)))
+                (cl-letf (((symbol-function 'xwidget-buffer) (lambda (_) page))
+                          ((symbol-function 'xwidget-webkit-uri) (lambda (_) ""))
                           ((symbol-function 'kdb-web--watch-start) #'ignore))
-                  (kdb-web--on-load 'xw 'load-changed)))
+                  (xwidget-webkit-callback 'xw 'load-changed))
+                (kill-buffer page))
               (should (memq 'xw kdb-web--pages))
               (with-timeout (5 (error "Not set up"))
                 (while (not (equal (kdb-web-js "window.__kdbMenu ? 'menu' : 'none'") "menu")) (kdb-web--pause 0.05))))
             (kdb-web-goto home)
+            ;; A navigation called off after beforeunload (a download, a 204)
+            ;; doesn't leave the page counted as leaving.
+            (kdb-web-js "(dispatchEvent(new Event('beforeunload')), 'left')")
+            (should (eq (kdb-web-js "window.__kdb.leaving") t))
+            (with-timeout (8 (error "Still leaving"))
+              (while (kdb-web-js "window.__kdb.leaving") (kdb-web--pause 0.2)))
             ;; Links and history.
             (kdb-web-click "text=Next page")
             (should (kdb-web-expect-url "/two\\.html\\'"))
@@ -346,6 +434,9 @@ setTimeout(() => { const d = document.createElement('div'); d.id = 'later'; d.te
               (should-not (kdb-web-js "matchMedia('(prefers-color-scheme: dark)').matches"))
               (kdb-web-dark-mode t)
               (kdb-web-goto (concat home "two.html"))           ; no dark styles of its own
+              (should (string-match-p "invert" (kdb-web-js "getComputedStyle(document.documentElement).filter")))
+              ;; Also where the site's policy blocks inline styles.
+              (kdb-web-goto (concat home "csp.html"))
               (should (string-match-p "invert" (kdb-web-js "getComputedStyle(document.documentElement).filter")))
               (cl-letf (((symbol-function 'kdb-web--theme-dark-p) #'ignore)
                         ((symbol-function 'kdb-web--watched) (lambda () '(xw))))

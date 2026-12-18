@@ -81,9 +81,10 @@ Bound by `kdb-web-with', and around answering a page's right-click menu.")
   "Run BODY on the page Claude session ID opened (with `kdb-web-open').
 So sessions each work their own page, not the last one anyone opened."
   (declare (indent 1) (debug t))
-  `(let ((kdb-web--page (or (kdb-web--owned ,id)
-                            (user-error "Session %s has no page: (kdb-web-open URL %S) first" ,id ,id))))
-     ,@body))
+  (macroexp-let2 nil id id
+    `(let ((kdb-web--page (or (kdb-web--owned ,id)
+                              (user-error "Session %s has no page: (kdb-web-open URL %S) first" ,id ,id))))
+       ,@body)))
 
 (defun kdb-web--session ()
   "The WebKit view the commands act on: the one `kdb-web-with' names, else
@@ -168,6 +169,24 @@ URL then, and the title stays."
       (error "The page's process died (no URL, no answer): kdb-web-goto its URL again")
     (apply #'error fmt args)))
 
+(defun kdb-web--ascii (script)
+  "SCRIPT with each non-ASCII character as a JavaScript \\u escape:
+neomacs on Linux silently drops a script with one in it."
+  (replace-regexp-in-string
+   "[^[:ascii:]]"
+   (lambda (c)
+     (let ((n (string-to-char c)))
+       (if (> n #xFFFF)
+           (let ((v (- n #x10000)))
+             (format "\\u%04x\\u%04x" (+ #xD800 (ash v -10)) (+ #xDC00 (logand v #x3FF))))
+         (format "\\u%04x" n))))
+   script t t))
+
+(defun kdb-web--exec (xw script &optional fun)
+  "Run SCRIPT in page XW, FUN getting its value: `xwidget-webkit-execute-script'
+with SCRIPT made ASCII (`kdb-web--ascii')."
+  (xwidget-webkit-execute-script xw (kdb-web--ascii script) fun))
+
 (defun kdb-web-js (expr &optional timeout)
   "Evaluate JavaScript EXPR in the page and return its value.
 Waits for it at most TIMEOUT seconds (`kdb-web-timeout').  Strings and
@@ -177,7 +196,7 @@ says (one a person sets off, they're asked)."
   (let ((xw (kdb-web--session))
         (timeout (or timeout kdb-web-timeout))
         (box nil))
-    (xwidget-webkit-execute-script
+    (kdb-web--exec
      xw (format "(function () { const k = window.__kdb; if (k) k.driven = true;
   try { return (%s); } catch (e) { return '\\u0001kdb-error ' + ((e && e.message) || e); }
   finally { if (k) k.driven = false; } })()" expr)
@@ -219,19 +238,26 @@ says (one a person sets off, they're asked)."
     const x = this, t0 = performance.now();
     k.pending++;
     x.addEventListener('loadend', () => { k.pending--; keep(k.requests, x.__kdb + ' ' + (x.status || 'failed') + ' ' + ms(t0)); });
-    return send.apply(this, arguments);
+    try { return send.apply(this, arguments); } catch (e) { k.pending--; throw e; }
   };
-  addEventListener('beforeunload', () => { k.leaving = true; });
-  addEventListener('pagehide', () => { k.leaving = true; });
+  // A navigation can be called off after beforeunload (a download, a 204,
+  // a refusal): leaving then stops counting after a while.
+  addEventListener('beforeunload', () => {
+    k.leaving = true; clearTimeout(k.leavingTimer);
+    k.leavingTimer = setTimeout(() => { k.leaving = false; }, 5000);
+  });
+  addEventListener('pagehide', () => { k.leaving = true; clearTimeout(k.leavingTimer); });
   // Back to a page from the back/forward cache: here again, its state kept.
   addEventListener('pageshow', () => { k.leaving = false; });
   %s;
-  // A dialog a kdb-web command set off is answered as it says; one a person
-  // set off is said no to, unless they asked to accept the next (C-c y),
-  // and Emacs tells them what it asked.
+  // A dialog a kdb-web command set off is answered as it says (within a
+  // second after, for one set off after an await); one a person set off is
+  // said no to, unless they asked to accept the next (C-c y), and Emacs
+  // tells them what it asked.
   const answer = (kind, m) => {
-    const yes = k.driven ? k.accept : k.acceptNext;
-    if (!k.driven) { k.acceptNext = false; if (!k.ask) k.ask = 'dialog'; }
+    const ours = k.driven || performance.now() < (k.drivenUntil || 0);
+    const yes = ours ? k.accept : k.acceptNext;
+    if (!ours) { k.acceptNext = false; if (!k.ask) k.ask = 'dialog'; }
     keep(k.dialogs, kind + (kind === 'alert' ? '' : ' (' + (yes ? 'accepted' : 'dismissed') + ')') + ': ' + m);
     return yes;
   };
@@ -240,10 +266,14 @@ says (one a person sets off, they're asked)."
   window.prompt = (m, d) => answer('prompt', m) ? (d || '') : null;
   // No new windows here: a link or window.open for one opens in this page.
   addEventListener('click', e => {
+    // getAttribute: an SVG link's href and target aren't strings.
     const a = !e.defaultPrevented && e.target.closest && e.target.closest('a[target][href]');
-    if (a && !/^_(self|top|parent)$/i.test(a.target)) { e.preventDefault(); location.assign(a.href); }
+    if (a && !/^_(self|top|parent)$/i.test(a.getAttribute('target'))) {
+      e.preventDefault(); location.assign(new URL(a.getAttribute('href'), document.baseURI).href);
+    }
   });
-  window.open = url => { if (url) location.assign(new URL(url, location.href).href); return null; };
+  // This window, not null: sign-in code takes null for a popup blocker.
+  window.open = url => { if (url) location.assign(new URL(url, location.href).href); return window; };
   return 'installed';
 })"
   "Keep the page's console, errors, fetch/XHR requests and dialogs, once;
@@ -370,7 +400,9 @@ As Playwright's actions do; one that loads nothing returns at once."
 (defun kdb-web-wait-idle (&optional timeout)
   "Wait until the page's fetch and XHR requests have been done for half a
 second, Playwright's networkidle: for a page that fills itself in after
-it loads.  Requests from before it loaded aren't seen."
+it loads.  Requests from before it loaded aren't seen.  A page keeping
+one open (an event stream, long polling) never settles: wait for what it
+shows instead (`kdb-web-wait')."
   (kdb-web--instrument)
   (let ((quiet-since nil)
         (timeout (or timeout kdb-web-timeout)))
@@ -692,7 +724,9 @@ path.  Needs `kdb-web--find-js' before it.")
   "Run JavaScript function ACTION on the element LOC, with ARGS after it.
 Waits until the element is there and visible (and with USABLE, enabled)
 for `kdb-web-timeout' seconds, as do ACTION's own results that start with
-!, which say what it's still waiting for.  Returns ACTION's result."
+!, which say what it's still waiting for.  Returns ACTION's result.
+A USABLE action's dialogs are its own for a second after (one set off
+after an await)."
   (let ((script (format "(() => { %s
   const e = find(%s); if (!e) return '!not there'; if (!shown(e)) return '!not visible';
   if (%s && (e.disabled || e.getAttribute('aria-disabled') === 'true')) return '!disabled';
@@ -700,8 +734,9 @@ for `kdb-web-timeout' seconds, as do ACTION's own results that start with
   mark.style.cssText = 'position:fixed;pointer-events:none;z-index:2147483647;border:2px solid #e8a33d;border-radius:3px;'
     + 'left:' + (r.left - 3) + 'px;top:' + (r.top - 3) + 'px;width:' + (r.width + 2) + 'px;height:' + (r.height + 2) + 'px';
   document.documentElement.appendChild(mark); setTimeout(() => mark.remove(), 800);
+  if (%s && window.__kdb) window.__kdb.drivenUntil = performance.now() + 1000;
   return (%s)(e%s); })()"
-                        kdb-web--find-js (json-encode loc) (if usable "true" "false") action
+                        kdb-web--find-js (json-encode loc) (if usable "true" "false") (if usable "true" "false") action
                         (mapconcat (lambda (a) (concat ", " (json-encode a))) args "")))
         (deadline (+ (float-time) kdb-web-timeout))
         result)
@@ -748,7 +783,7 @@ loads a page, wait for it; else return at once."
   for (const t of ['pointerdown', 'mousedown', 'pointerup', 'mouseup'])
     e.dispatchEvent(new MouseEvent(t, {bubbles: true, cancelable: true, view: window}));
   if (e.focus) e.focus();
-  e.click();
+  if (e.click) e.click(); else e.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true, view: window}));
   return 'clicked'; }" nil t)
      (kdb-web--settle old))))
 
@@ -757,7 +792,8 @@ loads a page, wait for it; else return at once."
   "Double-click the element LOC."
   (kdb-web--act loc "e => {
   e.scrollIntoView({block: 'center'});
-  e.click(); e.click();
+  const click = () => e.click ? e.click() : e.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true, view: window}));
+  click(); click();
   e.dispatchEvent(new MouseEvent('dblclick', {bubbles: true, cancelable: true, view: window}));
   return 'double-clicked'; }" nil t))
 
@@ -897,9 +933,10 @@ attributes, text, computed styles and HTML.  Needs `kdb-web--locator-js'.")
   if (window.__kdbPickCancel) window.__kdbPickCancel();
   document.querySelectorAll('[data-kdb-picked]').forEach(e => e.removeAttribute('data-kdb-picked'));
   window.__kdbPicked = false;
-  const style = document.createElement('style');
-  style.textContent = '[data-kdb-hover] { outline: 2px solid #e7aa4d !important; outline-offset: 1px; }';
-  document.documentElement.append(style);
+  // A made stylesheet, not a <style>: a site's policy may block those.
+  const style = new CSSStyleSheet();
+  style.replaceSync('[data-kdb-hover] { outline: 2px solid #e7aa4d !important; outline-offset: 1px; }');
+  document.adoptedStyleSheets = [...document.adoptedStyleSheets, style];
   const unhover = () => document.querySelectorAll('[data-kdb-hover]').forEach(x => x.removeAttribute('data-kdb-hover'));
   const over = e => { unhover(); e.target.setAttribute('data-kdb-hover', ''); };
   const stop = e => { e.preventDefault(); e.stopPropagation(); };
@@ -909,7 +946,8 @@ attributes, text, computed styles and HTML.  Needs `kdb-web--locator-js'.")
     document.removeEventListener('mouseover', over, true);
     document.removeEventListener('click', pick, true);
     for (const t of quiet) document.removeEventListener(t, stop, true);
-    unhover(); style.remove(); window.__kdbPickCancel = null;
+    unhover(); document.adoptedStyleSheets = document.adoptedStyleSheets.filter(x => x !== style);
+    window.__kdbPickCancel = null;
   };
   document.addEventListener('mouseover', over, true);
   for (const t of quiet) document.addEventListener(t, stop, true);
@@ -984,7 +1022,7 @@ page's own scripts first.)"
              (equal (nth 3 last-input-event) "load-finished")
              (kdb-web--live-p xw))
     (unless (memq xw kdb-web--pages) (push xw kdb-web--pages))
-    (xwidget-webkit-execute-script
+    (kdb-web--exec
      xw (format "location.href === 'about:blank' ? 'blank' : %s" (kdb-web--instrument-script)))
     (kdb-web--watch-start)))
 
@@ -1030,7 +1068,8 @@ page's own scripts first.)"
   ;; them too: in `xwidget-webkit-mode' letters are commands (r reloads,
   ;; g asks a URL), and edit mode's way of passing them on isn't there.
   (unless (fboundp 'xwidget-perform-lispy-event)
-    (defalias 'xwidget-perform-lispy-event #'ignore)
+    (defalias 'xwidget-perform-lispy-event #'ignore))
+  (when (and (featurep 'neomacs) (eq system-type 'gnu/linux))
     (keymap-set xwidget-webkit-edit-mode-map "C-y" #'kdb-web-yank)
     (add-hook 'xwidget-webkit-mode-hook #'xwidget-webkit-edit-mode)))
 
@@ -1057,25 +1096,32 @@ HTML is in, not its images; else is a field focused (typing) or not (ok).")
         (cons last kdb-web--pages)
       kdb-web--pages)))
 
+(defvar kdb-web--asked (make-hash-table :test #'eq :weakness 'key)
+  "Page -> when the watch asked it, until it answers.")
+
 (defun kdb-web--watch ()
   "Ask each page showing whether its right-click menu was used.
 A page can't call Emacs: Emacs asks it, without waiting for the answer.
-Stops once no page is left."
+A page isn't asked again until it has answered, or 2s have gone (a
+stalled page would pile up questions).  Stops once no page is left."
   (let ((pages (kdb-web--watched)))
     (cond ((null pages)
            (when (timerp kdb-web--watch-timer) (cancel-timer kdb-web--watch-timer))
            (setq kdb-web--watch-timer nil))
           (kdb-web--answering nil)
           (t (dolist (xw pages)
-               (when (get-buffer-window (xwidget-buffer xw) t)
-                 (xwidget-webkit-execute-script
+               (when (and (get-buffer-window (xwidget-buffer xw) t)
+                          (< (gethash xw kdb-web--asked 0) (- (float-time) 2)))
+                 (puthash xw (float-time) kdb-web--asked)
+                 (kdb-web--exec
                   xw (format "(function () { return (%s); })()" kdb-web--watch-js)
                   (lambda (answer) (kdb-web--answer xw answer)))))))))
 
 (defun kdb-web--answer (xw answer)
-  "Act on page XW's ANSWER to `kdb-web--watch-js'."
-  (pcase answer
-    ("install" (xwidget-webkit-execute-script xw (kdb-web--instrument-script)))
+  "Act on page XW's ANSWER to `kdb-web--watch-js', if it's still open."
+  (remhash xw kdb-web--asked)
+  (pcase (and (kdb-web--live-p xw) answer)
+    ("install" (kdb-web--exec xw (kdb-web--instrument-script)))
     ((or "typing" "ok") (kdb-web--typing xw (equal answer "typing")) (kdb-web--name xw))
     ;; Not from inside the page's callback: what's done waits on the page.
     ((or "wait" 'nil) nil)
@@ -1146,6 +1192,7 @@ kept; `auto' the first where the page has them, else the second.")
   if (root.dataset.kdbScheme === want) return root.dataset.kdbSchemeMode;
   // Undo the last mode.
   const old = document.getElementById('kdb-dark'); if (old) old.remove();
+  if (window.__kdbDark) document.adoptedStyleSheets = document.adoptedStyleSheets.filter(x => x !== window.__kdbDark);
   for (const [list, text] of window.__kdbMedia || []) { try { list.mediaText = text; } catch (e) {} }
   window.__kdbMedia = [];
   if (window.__kdbMatchMedia) { window.matchMedia = window.__kdbMatchMedia; delete window.__kdbMatchMedia; }
@@ -1170,11 +1217,11 @@ kept; `auto' the first where the page has them, else the second.")
   // No dark design of its own: inverted, images kept.
   const mode = dark && (how === 'invert' || (how === 'auto' && !found)) ? 'invert' : dark ? 'site' : 'light';
   if (mode === 'invert') {
-    const style = document.createElement('style');
-    style.id = 'kdb-dark';
-    style.textContent = 'html { filter: invert(1) hue-rotate(180deg) !important; background: #fff; }'
-      + ' img, video, picture, canvas, iframe, embed, object { filter: invert(1) hue-rotate(180deg) !important; }';
-    root.append(style);
+    // A made stylesheet, not a <style>: a site's policy may block those.
+    const style = window.__kdbDark = new CSSStyleSheet();
+    style.replaceSync('html { filter: invert(1) hue-rotate(180deg) !important; background: #fff; }'
+      + ' img, video, picture, canvas, iframe, embed, object { filter: invert(1) hue-rotate(180deg) !important; }');
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, style];
   } else {
     root.style.setProperty('color-scheme', scheme);
     // A script asking sees the same.
@@ -1222,7 +1269,7 @@ For `enable-theme-functions': S-t, s-T, `load-theme'."
   (setq kdb-web--dark 'theme)
   (when (featurep 'xwidget-internal)
     (dolist (xw (kdb-web--watched))
-      (xwidget-webkit-execute-script xw (kdb-web--dark-script)))))
+      (kdb-web--exec xw (kdb-web--dark-script)))))
 
 (add-hook 'enable-theme-functions #'kdb-web--follow-theme)
 
@@ -1237,7 +1284,7 @@ Returns how this page went: site, invert or light."
   (setq kdb-web--dark (and dark t))
   (dolist (xw (kdb-web--watched))
     (unless (eq xw (kdb-web--session))
-      (xwidget-webkit-execute-script xw (kdb-web--dark-script))))
+      (kdb-web--exec xw (kdb-web--dark-script))))
   (let ((how (kdb-web-js (kdb-web--dark-script))))
     (when (called-interactively-p 'any) (message "Pages: %s" how))
     how))
@@ -1290,9 +1337,10 @@ Waits until it does; else signals an error saying what's there.  For ERT."
   "The page's kept LIST (console, errors, requests or dialogs), oldest
 first; with CLEAR, emptied after."
   (kdb-web--instrument)
-  (split-string (kdb-web-js (format "(() => { const k = window.__kdb, l = k.%s.slice(); %s return l.join('\\n'); })()"
-                                    list (if clear (format "k.%s.length = 0;" list) "")))
-                "\n" t))
+  (append (json-parse-string
+           (kdb-web-js (format "(() => { const k = window.__kdb, l = k.%s.slice(); %s return JSON.stringify(l); })()"
+                               list (if clear (format "k.%s.length = 0;" list) ""))))
+          nil))
 
 ;;;###autoload
 (defun kdb-web-console (&optional clear)
