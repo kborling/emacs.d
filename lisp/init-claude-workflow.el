@@ -2226,13 +2226,12 @@ would otherwise close all that and start over as another session."
      :models ("kimi-k2.6" "kimi-k3"))
     ("DeepSeek"
      :base "https://api.deepseek.com/anthropic" :key "DEEPSEEK_API_KEY" :host "api.deepseek.com"
-     :models ("deepseek-chat" "deepseek-v4-pro"))
-    ("Ollama (local)" :base "http://localhost:11434" :token "ollama" :models ollama))
+     :models ("deepseek-chat" "deepseek-v4-pro")))
   "Providers with an Anthropic-compatible API, for `kdb-claude-start-model'.
 Each: NAME :base URL, then :token, or :key (an environment variable)
 and :host (for ~/.authinfo.gpg: machine HOST password KEY); :models
-lists suggestions (any name can be typed), or `ollama' for the
-models pulled locally.  Model names change often; check the provider.")
+lists suggestions (any name can be typed).  Model names change often;
+check the provider.")
 
 (defun kdb-claude--provider-environment (base token model)
   "Environment running Claude Code on MODEL at BASE with TOKEN."
@@ -2252,12 +2251,7 @@ model differs.  Interactively, DIR is the project root; with a prefix
 argument, or outside a project, pick it."
   (interactive
    (let* ((provider (completing-read "Provider: " kdb-claude-model-providers nil t))
-          (models (plist-get (cdr (assoc provider kdb-claude-model-providers)) :models))
-          (models (if (eq models 'ollama)
-                      (or (mapcar (lambda (l) (car (split-string l)))
-                                  (cdr (ignore-errors (process-lines "ollama" "list"))))
-                          (user-error "No local models; try: ollama pull qwen3:4b"))
-                    models)))
+          (models (plist-get (cdr (assoc provider kdb-claude-model-providers)) :models)))
      (list provider
            (completing-read "Model: " models nil nil nil nil (car models))
            (when (or current-prefix-arg (not (project-current)))

@@ -165,7 +165,7 @@
     (should-not (test-env-value env "ANTHROPIC_BASE_URL"))
     (kill-buffer (kdb-claude--session-buffer id))))
 
-(ert-deftest start-model-keys-and-local ()
+(ert-deftest start-model-keys ()
   (test-reset)
   ;; Key from ~/.authinfo.gpg when the variable isn't set.
   (let ((process-environment (cons "OPENROUTER_API_KEY" process-environment)))
@@ -178,13 +178,7 @@
     (cl-letf (((symbol-function 'auth-source-pick-first-password) #'ignore))
       (should (string-match-p "OPENROUTER_API_KEY.*machine openrouter.ai"
                               (cadr (should-error (kdb-claude-start-model "OpenRouter (fastest host per model)" "x" "/tmp/")
-                                                  :type 'user-error))))))
-  ;; Ollama needs no key.
-  (let ((buf (kdb-claude-start-model "Ollama (local)" "qwen3:4b" "/tmp/"))
-        (env (nth 2 (car test-started))))
-    (should (equal (test-env-value env "ANTHROPIC_BASE_URL") "http://localhost:11434"))
-    (should (equal (test-env-value env "ANTHROPIC_AUTH_TOKEN") "ollama"))
-    (kill-buffer buf)))
+                                                  :type 'user-error)))))))
 
 (ert-deftest queue-edit-in-place ()
   (require 'agent-shell)

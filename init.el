@@ -2586,10 +2586,6 @@ A daemon keeps running, and has nothing to save from afterwards."
 ;; Azure SQL and PostgreSQL sessions, scripts and the C-c d menu.
 (require 'init-sql)
 
-;; Local models (Ollama) =================================== ;;
-;; Open coding models run locally: completion and chat (gptel, minuet).
-(require 'init-local-models)
-
 ;; Claude ================================================= ;;
 ;; agent-shell and friends, keys, and what runs in the background.  The
 ;; commands themselves load on first use (lisp/init-claude*.el).
