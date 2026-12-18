@@ -119,5 +119,5 @@
 
 ## Theme Switching
 
-- `C-c t t` — pick any installed theme
-- On EXWM: `s-t` — toggle dark/light (switches Emacs + kitty + GTK + dunst)
+- `C-c t h` — pick any installed theme
+- `s-t` — cycle themes, `s-T` — toggle dark/light (Emacs, kitty and the wallpaper)

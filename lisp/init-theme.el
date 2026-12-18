@@ -133,7 +133,7 @@ desktop wallpaper."
     (w32-register-hot-key [s-t])
     (w32-register-hot-key [s-T])))
 
-;; super-t: avoids the C-c t (eat) prefix and matches the old EXWM binding.
+;; super-t: avoids the C-c t (eat) prefix.
 (global-set-key (kbd "s-t") #'kdb/theme-cycle)
 (global-set-key (kbd "s-T") #'kdb/theme-toggle)
 

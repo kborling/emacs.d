@@ -11,7 +11,7 @@
    '(acme-theme agent-review agent-shell agent-shell-attention agent-shell-hq
                 angular-mode cape compat corfu cperl-mode csv-mode deft
                 dictionary diff-hl eat editorconfig eglot eglot-booster
-                elixir-ts-mode evil-collection exec-path-from-shell exwm faceup
+                elixir-ts-mode evil-collection exec-path-from-shell faceup
                 fleury-theme flymake hl-todo less-css-mode lua-mode marginalia
                 markdown-mode markdown-ts-mode memmet-mode multiple-cursors
                 orderless org org-appear org-modern peg powershell project

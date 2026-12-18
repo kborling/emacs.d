@@ -1,6 +1,6 @@
 # Emacs Configuration
 
-Personal Emacs configuration. Cross-platform (Linux/macOS/Windows) with optional EXWM window manager support on Linux.
+Personal Emacs configuration. Cross-platform (Linux/macOS/Windows).
 
 ## Requirements
 
@@ -36,7 +36,6 @@ lisp/
   init-org.el                 Org mode, capture templates, org-modern
   init-vc.el                  VC/Git transient menu (Magit-like, built-in VC)
   init-sql.el                 SQL: Azure SQL and PostgreSQL sessions, C-c d menu
-  init-exwm.el                EXWM window manager (X11 only)
   init-terminal.el            Terminal/tmux optimizations
 ```
 
@@ -99,7 +98,7 @@ Small coding models via [Ollama](https://ollama.com), sized for a 4 GB GPU; noth
 - Smooth pixel scrolling with momentum
 - Runs in [NEO Emacs](https://github.com/eval-exec/neomacs) too, beside GNU Emacs, with its own packages (`elpa-neomacs/`), saved state (`var-neomacs/`) and server (`neomacs`). There: its GPU terminal on `M-x kdb-neo-term` (in the buffer's directory, sized to its window), pane animations, a fade between themes, dimmed inactive panes and desktop notifications on any OS
 - Custom minimal mode line
-- Theme toggle with system-wide dark/light switching (EXWM)
+- Theme toggle with system-wide dark/light switching (`s-t`)
 
 ## Key Bindings
 
@@ -281,57 +280,6 @@ Capture templates: `t` todo, `n` note, `j` journal, `w` work, `l` link, `c` arti
 - [uwu-theme](https://github.com/kborling/uwu-theme) — dark, colorful
 - [fleury-theme](https://github.com/kborling/fleury-theme.el) — dark, warm bronze/amber
 - [acme-theme](https://github.com/ianyepan/acme-emacs-theme) — light
-
-## EXWM (Linux X11 Only)
-
-EXWM turns Emacs into a tiling window manager. It activates automatically when `DESKTOP_SESSION=exwm`.
-
-### Setup on Guix
-
-1. Add `emacs-exwm` to your system packages in `config.scm`
-2. Select "Custom Session" in your display manager — this runs `~/.xsession`
-3. Set `kdb-location-coordinates` in `personal.el` for redshift night light
-
-### EXWM Key Bindings (Super key)
-
-| Key | Action |
-|-----|--------|
-| `s-0` to `s-9` | Switch workspace |
-| `s-!` to `s-)` | Move window to workspace |
-| `s-h/j/k/l` | Focus left/down/up/right |
-| `s-H/J/K/L` | Resize windows |
-| `s-v` / `s-s` | Split right / below |
-| `s-d` / `s-D` | Delete window / other windows |
-| `s-q` | Close buffer |
-| `s-f` / `s-F` | Fullscreen / floating toggle |
-| `s-r` | Reset to line-mode |
-| `s-i` | Toggle char/line mode |
-| `s-SPC` | Application launcher |
-| `s-RET` | Terminal |
-| `s-c` | Browser |
-| `s-e` | File manager |
-| `s-t` | Toggle dark/light theme |
-| `s-p` | Power menu |
-| `s-x` | Lock screen |
-| `s-S` | Screenshot |
-| `s-TAB` | Switch EXWM buffer |
-| `s-[` / `s-]` | Prev/next workspace |
-
-Terminal emulators (kitty, alacritty, xterm) auto-enter char-mode so keys go directly to the terminal. Use `s-r` to return to line-mode.
-
-### Simulation Keys (Line-mode)
-
-In line-mode, Emacs keys are translated for X applications:
-
-| Emacs | Application |
-|-------|-------------|
-| `C-b/f` | Left/Right |
-| `C-p/n` | Up/Down |
-| `C-a/e` | Home/End |
-| `C-w` | Cut |
-| `M-w` | Copy |
-| `C-y` | Paste |
-| `C-s` | Find |
 
 ## Claude setup checklist
 

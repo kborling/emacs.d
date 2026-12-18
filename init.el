@@ -552,12 +552,10 @@ A chat or a shell isn't a file: changed all the time, and nothing to save."
 
 (advice-add 'display-buffer :after #'kdb-messages-buffer-advice)
 
-;; Frame sizing — large but not fullscreen (EXWM handles its own)
-(unless (and (memq window-system '(x))
-             (equal (getenv "DESKTOP_SESSION") "exwm"))
-  (when (or (display-graphic-p) (daemonp))
-    (add-to-list 'default-frame-alist '(width . 120))
-    (add-to-list 'default-frame-alist '(height . 45))))
+;; Frame sizing — large but not fullscreen
+(when (or (display-graphic-p) (daemonp))
+  (add-to-list 'default-frame-alist '(width . 120))
+  (add-to-list 'default-frame-alist '(height . 45)))
 
 ;;; ============================================================
 ;;;                   SESSION MANAGEMENT
@@ -943,16 +941,7 @@ be found until the first emacsclient frame opens."
             ;; Terminal
             ("fd" "fd" t "Project file finder")
             ("fzf" "fzf" nil "Fuzzy finder")
-            ("bat" "bat" nil "Cat with syntax highlighting")
-            ;; EXWM / Desktop
-            ("pactl" "pactl" nil "Volume control (EXWM)")
-            ("brightnessctl" "brightnessctl" nil "Brightness (EXWM)")
-            ("picom" "picom" nil "Compositor (EXWM)")
-            ("feh" "feh" nil "Wallpaper (EXWM)")
-            ("dunst" "dunst" nil "Notifications (EXWM)")
-            ("scrot" "scrot" nil "Screenshots (EXWM)")
-            ("i3lock" "i3lock" nil "Screen lock (EXWM)")
-            ("redshift" "redshift" nil "Night light (EXWM)")))
+            ("bat" "bat" nil "Cat with syntax highlighting")))
          (found 0) (missing 0) (optional-missing 0))
     (with-current-buffer (get-buffer-create "*Emacs Doctor*")
       (let ((inhibit-read-only t))
@@ -1579,15 +1568,6 @@ RET goes to one (M-, comes back); C-c C-o puts those still shown in a
    ibuffer-show-empty-filter-groups nil  ; Hide empty groups
    ibuffer-saved-filter-groups
    '(("Default"
-      ("EXWM: Browser" (or (and (mode . exwm-mode)
-                                (name . "Firefox"))
-                           (and (mode . exwm-mode)
-                                (name . "Librewolf"))
-                           (and (mode . exwm-mode)
-                                (name . "Icecat"))))
-      ("EXWM: Terminal" (and (mode . exwm-mode)
-                             (name . "kitty")))
-      ("EXWM: Other" (mode . exwm-mode))
       ("Emacs Config" (or (filename . "\\.emacs\\.d")
                           (name . "^\\*scratch\\*")
                           (name . "^\\*Messages\\*")))
@@ -2405,22 +2385,6 @@ again when eat's source changes; kept out of eat's own checkout."
               (define-key eat-semi-char-mode-map (kbd "C-c C-j") 'eat-char-mode))))
 
 
-;; EXWM (Window Manager) =================================== ;;
-
-;; Only when Emacs is the window manager: init-exwm binds s-t, s-p, s-x and
-;; the other launcher keys globally, which under StumpWM etc. take over
-;; keys meant for Emacs (s-t's theme cycle).  `when', not :if, which
-;; :ensure ignores: exwm got installed everywhere.
-(when (and (memq window-system '(x))
-           (equal (getenv "DESKTOP_SESSION") "exwm"))
-  (use-package exwm
-    :ensure t
-    :defer t
-    :config
-    ;; Shrink fringes to 1 pixel
-    (fringe-mode 1))
-  (require 'init-exwm))
-
 ;; Tab Bar (Workspaces) ==================================== ;;
 
 (defun kdb-tab-bar-status ()
@@ -2542,11 +2506,9 @@ function keeps the tab number first for those that look for it."
   (when kdb-neomacs-p
     (setq tab-bar-auto-width nil
           tab-bar-tab-name-format-function #'kdb-tab-name-pad))
-  ;; Tabs, then on the right, once: Claude's count, the time, battery.
-  ;; Unless EXWM already put its workspace and clock there.
-  (unless (memq 'kdb-exwm-tab-bar-workspace-name tab-bar-format)
-    (setq tab-bar-format '(tab-bar-format-tabs tab-bar-separator
-                           tab-bar-format-align-right kdb-tab-bar-status)))
+  ;; Tabs, then on the right: Claude's count, the time, battery.
+  (setq tab-bar-format '(tab-bar-format-tabs tab-bar-separator
+                         tab-bar-format-align-right kdb-tab-bar-status))
   ;; Each tab: a drawing of its panes, coloured by what their sessions are at.
   (add-to-list 'tab-bar-tab-name-format-functions #'kdb-tab-name-layout t)
   ;; M-1..M-8 go to that tab, M-9 the last, M-0 the one you were just in.
@@ -2603,7 +2565,7 @@ A daemon keeps running, and has nothing to save from afterwards."
     (setq tabspaces-session-file (expand-file-name "tabsession.el" user-emacs-var-directory)))
   :custom
   (tabspaces-keymap-prefix "C-c TAB")
-  (tabspaces-use-filtered-buffers-as-default (not (eq window-system 'x))) ; EXWM apps stay global
+  (tabspaces-use-filtered-buffers-as-default t)
   (tabspaces-default-tab "Default")
   (tabspaces-remove-to-default t)
   (tabspaces-include-buffers '("*scratch*" "*Messages*"))
