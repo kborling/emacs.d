@@ -16,13 +16,10 @@
 (defvar kdb-light-themes '(acme)
   "Themes treated as \"light\" for the light/dark toggle.")
 
-(defvar kdb-dark-default 'fleury
-  "Dark theme to fall back to.")
-
-(defvar kdb-current-theme kdb-dark-default
+(defvar kdb-current-theme 'fleury
   "Last theme set through this module.")
 
-(defvar kdb-last-dark-theme kdb-dark-default
+(defvar kdb-last-dark-theme 'fleury
   "Most recent dark theme, for the light/dark toggle.")
 
 (defconst kdb-theme-script (expand-file-name "~/.local/bin/theme")

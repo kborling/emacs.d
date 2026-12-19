@@ -369,8 +369,7 @@ they were in them; side panels stay put."
   (expand-file-name (if kdb-neomacs-p "var-neomacs/" "var/") user-emacs-directory)
   "Directory for storing variable data files.")
 
-(unless (file-directory-p user-emacs-var-directory)
-  (make-directory user-emacs-var-directory t))
+(make-directory user-emacs-var-directory t)
 
 ;; Backups in their own folder (Emacs creates it): with numbered versions,
 ;; each buffer's first save lists the folder, and %TEMP% is huge.
@@ -1468,8 +1467,6 @@ RET goes to one (M-, comes back); C-c C-o puts those still shown in a
    ibuffer-display-summary nil
    ibuffer-movement-cycle nil
    ibuffer-default-sorting-mode 'filename/process
-   ibuffer-use-header-line t
-   ibuffer-default-shrink-to-minimum-size nil
 
    ibuffer-show-empty-filter-groups nil  ; Hide empty groups
    ibuffer-saved-filter-groups

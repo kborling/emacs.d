@@ -158,15 +158,16 @@ RET takes DEFAULT, else \"\": the server's default database."
                          nil nil default))))
     (if (string-empty-p picked) (or default "") picked)))
 
+(defun kdb-sql--connection-names ()
+  "Saved connection names, then VS Code's; a saved one of the same name wins."
+  (delete-dups (mapcar #'car (append kdb-sql-connections (kdb-sql--vscode-connections)))))
+
 (defun kdb-sql-connect (name)
   "Connect to the saved database NAME, or a new one typed in.
 A session already open under NAME is replaced, so this also reconnects:
 after an expired token, or to start over on another database."
   (interactive
-   (list (completing-read "Connection: "
-                          ;; A saved one of the same name comes first and wins.
-                          (delete-dups (mapcar #'car (append kdb-sql-connections
-                                                             (kdb-sql--vscode-connections)))))))
+   (list (completing-read "Connection: " (kdb-sql--connection-names))))
   (require 'sql)
   (let* ((from (current-buffer))         ; sql-ms/sql-postgres make the SQLi buffer current
          (conn (or (cdr (assoc name (append kdb-sql-connections (kdb-sql--vscode-connections))))
@@ -300,16 +301,20 @@ the buffer is linked to it, so the next run goes there without asking."
                    (or (kdb-sql--linked) (user-error "Not connected")))
           (kdb-sql-use-session
            (if (cdr sessions)
-               (completing-read "Run on session: " (mapcar #'buffer-name sessions) nil t)
+               (kdb-sql--read-session "Run on session: ")
              (buffer-name (car sessions))))))))
+
+(defun kdb-sql--read-session (prompt)
+  "An open session's buffer name, read with PROMPT."
+  (let ((sessions (mapcar #'buffer-name (kdb-sql--sessions))))
+    (unless sessions (user-error "No SQL session open: C-c d c connects"))
+    (completing-read prompt sessions nil t)))
 
 (defun kdb-sql-use-session (session)
   "Run this buffer's SQL on SESSION from now on; return its buffer.
 Any buffer: a .sql file, an org or markdown note, a scratch buffer."
   (interactive
-   (list (let ((sessions (mapcar #'buffer-name (kdb-sql--sessions))))
-           (unless sessions (user-error "No SQL session open: C-c d c connects"))
-           (completing-read "Run this buffer on: " sessions nil t))))
+   (list (kdb-sql--read-session "Run this buffer on: ")))
   (let ((sqli (get-buffer session)))
     (setq-local sql-buffer (buffer-name sqli))
     (when (derived-mode-p 'sql-mode)
@@ -688,9 +693,7 @@ On the database of the buffer's session, in the background; any buffer."
 (defun kdb-sql-new-script (name)
   "A new SQL script on connection NAME: a sql-mode buffer, connected."
   (interactive
-   (list (completing-read "New script on: "
-                          (delete-dups (mapcar #'car (append kdb-sql-connections
-                                                             (kdb-sql--vscode-connections)))))))
+   (list (completing-read "New script on: " (kdb-sql--connection-names))))
   (let ((script (generate-new-buffer (format "%s.sql" name)))
         connected)
     ;; Quit at a prompt, or no az token: no empty script left behind.
@@ -710,17 +713,13 @@ On the database of the buffer's session, in the background; any buffer."
 (defun kdb-sql-switch-session ()
   "Go to an open SQL session's results buffer."
   (interactive)
-  (let ((sessions (mapcar #'buffer-name (kdb-sql--sessions))))
-    (unless sessions (user-error "No SQL session open: C-c d c connects"))
-    (pop-to-buffer (completing-read "Session: " sessions nil t))))
+  (pop-to-buffer (kdb-sql--read-session "Session: ")))
 
 (defun kdb-sql-disconnect ()
   "Close a SQL session: this buffer's, or one picked from the open ones."
   (interactive)
   (let* ((sqli (or (kdb-sql--linked)
-                   (let ((sessions (mapcar #'buffer-name (kdb-sql--sessions))))
-                     (unless sessions (user-error "No SQL session open"))
-                     (get-buffer (completing-read "Close session: " sessions nil t))))))
+                   (get-buffer (kdb-sql--read-session "Close session: ")))))
     (delete-process (get-buffer-process sqli))
     (message "Closed %s" (buffer-name sqli))))
 
@@ -774,7 +773,6 @@ On the database of the buffer's session, in the background; any buffer."
 
 (use-package sql
   :ensure nil
-  :defer t
   :config
   (setq sql-ms-program (or (executable-find "sqlcmd") "sqlcmd")
         ;; sqlcmd runs nothing until GO, psql nothing until ;
