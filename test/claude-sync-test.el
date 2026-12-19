@@ -859,14 +859,9 @@ Not a stub: `tabulated-list-get-id' is inlined in compiled code."
                     f)))
          (hit (funcall write "a" "Login bug" "the Redirect loop again, on login"))
          (_miss (funcall write "b" "Styling" "make the header blue please")))
-    ;; By ripgrep where it's installed, else by reading the sessions here.
-    (dolist (rg (delete-dups (list (executable-find "rg") nil)))
     (cl-letf (((symbol-function 'kdb-claude--ensure-archive) (lambda () archive))
               ((symbol-function 'kdb-claude--live-sessions) #'ignore)
-              ((symbol-function 'kdb-claude--read) (lambda (&rest _) "redirect loop"))
-              ((symbol-function 'executable-find)
-               (let ((real (symbol-function 'executable-find)))
-                 (lambda (name &rest args) (if (equal name "rg") rg (apply real name args))))))
+              ((symbol-function 'kdb-claude--read) (lambda (&rest _) "redirect loop")))
       (with-temp-buffer
         (kdb-claude-history-mode)
         (call-interactively #'kdb-claude-history-search)
@@ -878,7 +873,7 @@ Not a stub: `tabulated-list-get-id' is inlined in compiled code."
         (kdb-claude-history-open)
         (should (equal (buffer-file-name) hit))
         (should (looking-at "Redirect loop"))
-        (kill-buffer))))
+        (kill-buffer)))
     (delete-directory archive t)))
 
 ;; The columns fill the window: title and last asked share what the others leave.

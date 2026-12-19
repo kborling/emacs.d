@@ -36,8 +36,6 @@
 
 (defun kdb-claude--ensure-archive ()
   "Ensure the archive directory exists and is a git repo."
-  (unless kdb-claude-archive-dir
-    (user-error "Set kdb-claude-archive-dir in personal.el"))
   (let ((dir (expand-file-name kdb-claude-archive-dir)))
     (unless (kdb-claude--archive-repo-p)
       (make-directory dir t)
@@ -371,10 +369,6 @@ converting make the JSONL newer and are picked up next sync."
     (when (re-search-forward (format "^#\\+%s: \\(.*\\)" keyword) nil t)
       (match-string 1))))
 
-(defun kdb-claude--org-title (file)
-  "Return the title of archived org FILE, or its base name."
-  (or (kdb-claude--org-keyword file "TITLE") (file-name-base file)))
-
 (defvar kdb-claude--header-cache (make-hash-table :test #'equal)
   "FILE -> ((MTIME . SIZE) . HEADER), so redraws only reread changed files.
 Size too: reconverting keeps a file's mtime, and a CLIENT relabel changes
@@ -561,14 +555,17 @@ too), \"● TAB\" for the tab showing it, in any frame, else \"● no tab\"."
                   (seq-remove (lambda (f) (frame-parameter f 'parent-frame)) (frame-list)))
         "● no tab")))
 
-(defun kdb-claude--history-branch (header worktrees)
+(defvar kdb-claude--worktrees (make-hash-table :test #'equal)
+  "Directory -> whether it is a git worktree, for the history's Branch.")
+
+(defun kdb-claude--history-branch (header)
   "The branch in HEADER, marked ⑂ when its directory is a worktree.
-A worktree's .git is a file, not a folder.  WORKTREES caches that per
-directory, so a refresh asks the disk once for each."
+A worktree's .git is a file, not a folder.  `kdb-claude--worktrees'
+caches that per directory, so a refresh asks the disk once for each."
   (let ((branch (or (cdr (assoc "BRANCH" header)) ""))
         (cwd (cdr (assoc "CWD" header))))
     (if (and cwd (not (string-empty-p branch))
-             (with-memoization (gethash cwd worktrees)
+             (with-memoization (gethash cwd kdb-claude--worktrees)
                (file-regular-p (expand-file-name ".git" cwd))))
         (concat "⑂ " branch)
       branch)))
@@ -585,9 +582,6 @@ entry in it, which Windows makes slow."
 
 (defvar kdb-claude--last-prompt-cache (make-hash-table :test #'equal)
   "FILE -> ((MTIME . SIZE) . its last prompt), as `kdb-claude--header-cache'.")
-
-(defvar kdb-claude--worktrees (make-hash-table :test #'equal)
-  "Directory -> whether it is a git worktree, for the history's Branch.")
 
 (defvar kdb-claude-history-cache-file nil
   "Where the history's caches are kept across restarts; nil: in var/.")
@@ -706,7 +700,7 @@ year, else the date.  The full time stays on it, for sorting."
                                                      (lambda () (kdb-claude--last-prompt f)))
                                  ""))
                       (project (kdb-claude--header-project h))
-                      (branch (kdb-claude--history-branch h kdb-claude--worktrees)))
+                      (branch (kdb-claude--history-branch h)))
                  (when (or (null kdb-claude--history-filter)
                            (string-match-p kdb-claude--history-filter
                                            (string-join (list title asked project branch
@@ -871,30 +865,17 @@ or source match REGEXP.  Empty input shows everything."
   (tabulated-list-print))
 
 (defun kdb-claude--sessions-mentioning (query)
-  "The archived sessions whose text has QUERY, any case.
-By ripgrep where it's installed: Emacs reading every session is slow."
-  (let* ((orgs (kdb-claude--archived-orgs))
-         (archive (kdb-claude--ensure-archive))
-         (rg (executable-find "rg"))
-         (found (and rg
-                     (with-temp-buffer
-                       (let ((default-directory archive)
-                             (coding-system-for-read 'utf-8))
-                         ;; 0: some found; 1: none.  Else, read them here.
-                         (and (memq (call-process rg nil t nil "-l" "-i" "-F" "--no-messages"
-                                                  "--glob" "*.org" "--" query "code-sessions" "desktop")
-                                    '(0 1))
-                              (cons 'rg (mapcar (lambda (line)
-                                                  (expand-file-name (subst-char-in-string ?\\ ?/ line) archive))
-                                                (split-string (buffer-string) "\n" t)))))))))
-    (if found
-        (seq-filter (lambda (file) (member file (cdr found))) orgs)
-      (let ((case-fold-search t))
-        (seq-filter (lambda (file)
-                      (with-temp-buffer
-                        (insert-file-contents file)
-                        (search-forward query nil t)))
-                    orgs)))))
+  "The archived sessions whose text has QUERY, any case, by ripgrep."
+  (let* ((archive (kdb-claude--ensure-archive))
+         (found (with-temp-buffer
+                  (let ((default-directory archive)
+                        (coding-system-for-read 'utf-8))
+                    (call-process "rg" nil t nil "-l" "-i" "-F" "--no-messages"
+                                  "--glob" "*.org" "--" query "code-sessions" "desktop")
+                    (mapcar (lambda (line)
+                              (expand-file-name (subst-char-in-string ?\\ ?/ line) archive))
+                            (split-string (buffer-string) "\n" t))))))
+    (seq-filter (lambda (file) (member file found)) (kdb-claude--archived-orgs))))
 
 (defun kdb-claude-history-search (query)
   "Narrow the history to the sessions that mention QUERY, any case.
@@ -1102,7 +1083,6 @@ sessions, or to search what was said, see `kdb-claude-history'."
   "Read JSON FILE and return parsed data."
   (with-temp-buffer
     (insert-file-contents file)
-    (goto-char (point-min))
     (json-parse-buffer :object-type 'alist :array-type 'list :null-object nil)))
 
 (defun kdb-claude--find-conversations-file (dir)
@@ -1122,13 +1102,6 @@ sessions, or to search what was said, see `kdb-claude-history'."
                                               (replace-regexp-in-string "\\.[0-9]+Z$" "" date-str)))))
         (error (substring date-str 0 (min 16 (length date-str)))))
     "unknown"))
-
-(defun kdb-claude--conversation-title (conv)
-  "Get display title for conversation CONV."
-  (let ((name (alist-get 'name conv)))
-    (if (or (null name) (string-empty-p name))
-        "(untitled)"
-      name)))
 
 (defun kdb-claude--strings (x &optional key)
   "Return the string leaves of parsed JSON X as \"KEY: value\" lines.
@@ -1173,7 +1146,8 @@ Id-like keys are skipped."
     (make-directory dest t)
     (dolist (conv conversations)
       (let* ((uuid (alist-get 'uuid conv))
-             (title (kdb-claude--conversation-title conv))
+             (title (let ((name (alist-get 'name conv)))
+                      (if (or (null name) (string-empty-p name)) "(untitled)" name)))
              (org-file (expand-file-name (format "%s.org" uuid) dest))
              (chat-messages (alist-get 'chat_messages conv)))
         (let ((coding-system-for-write 'utf-8-unix))
@@ -1181,14 +1155,13 @@ Id-like keys are skipped."
             (insert (format "#+TITLE: %s\n" title))
             (insert (format "#+DATE: %s\n" (kdb-claude--format-date (alist-get 'created_at conv))))
             (insert (format "#+UPDATED: %s\n\n" (kdb-claude--format-date (alist-get 'updated_at conv))))
-            (when chat-messages
-              (dolist (msg chat-messages)
-                (let ((sender (or (alist-get 'sender msg) "unknown"))
-                      (text (kdb-claude--extract-text
-                             (or (alist-get 'content msg) (alist-get 'text msg) ""))))
-                  (insert (format "* %s\n\n%s\n\n"
-                                  (if (equal sender "human") "You" "Claude")
-                                  text))))))
+            (dolist (msg chat-messages)
+              (let ((sender (or (alist-get 'sender msg) "unknown"))
+                    (text (kdb-claude--extract-text
+                           (or (alist-get 'content msg) (alist-get 'text msg) ""))))
+                (insert (format "* %s\n\n%s\n\n"
+                                (if (equal sender "human") "You" "Claude")
+                                text)))))
           ;; Its mtime is when it was last active, as for code sessions,
           ;; which `kdb-claude--recent-candidates' relies on.
           (when-let* ((updated (ignore-errors (encode-time (iso8601-parse (alist-get 'updated_at conv))))))
@@ -1450,8 +1423,8 @@ and the emacs-skills plugin.  Installs run in a compilation buffer."
          (note (format kdb-claude--archive-note archive))
          (done (list (format "Archive: %s" archive)))
          cmds)
-    (if (kdb-claude--git-remote archive)
-        (push (format "Archive remote: %s" (kdb-claude--git-remote archive)) done)
+    (if-let* ((remote (kdb-claude--git-remote archive)))
+        (push (format "Archive remote: %s" remote) done)
       (let ((url (read-string "Private git remote to back up the archive (URL, RET = skip): ")))
         (if (string-empty-p url)
             (push "Archive remote: none (local only)" done)
@@ -1524,7 +1497,8 @@ new session in a project you pick that reads FILE first and carries on."
         (kdb-claude--start-with (file-name-as-directory cwd) nil (file-name-base source))
       (let* ((dir (kdb-claude-read-directory "Continue in project: "))
              (ask (kdb-claude--read (format "Continue \"%s\" with (RET = recap): "
-                                       (kdb-claude--org-title file)))))
+                                       (or (kdb-claude--org-keyword file "TITLE")
+                                           (file-name-base file))))))
         (kdb-claude--start-with
          dir
          (format "Earlier conversation, archived at %s.  Read it first, then %s"

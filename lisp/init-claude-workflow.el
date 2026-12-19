@@ -12,9 +12,7 @@
 (require 'transient)
 
 (declare-function agent-shell-anthropic-make-claude-code-config "agent-shell-anthropic")
-(declare-function agent-shell-anthropic-start-claude-code "agent-shell-anthropic")
 (declare-function agent-shell-insert "agent-shell")
-(declare-function agent-shell-send-dwim "agent-shell")
 (defvar agent-shell--state)
 (declare-function agent-shell--start "agent-shell")
 (declare-function comint-osc-process-output "comint")
@@ -272,15 +270,6 @@ the file, not agent-shell's default of the line point is on."
   "What a new or sent-to session gets: Dired files, the region, the error
 at point, else this file.")
 
-(defun kdb-claude--new-in (dir)
-  "Start a new Claude shell in DIR (nil = the current project root).
-The region, Dired files or org entry at point become its first input."
-  (require 'agent-shell)
-  (kdb-claude--mark-org-entry)
-  (let ((agent-shell-cwd-function (if dir (lambda () dir) agent-shell-cwd-function))
-        (agent-shell-context-sources kdb-claude--context-sources))
-    (agent-shell-anthropic-start-claude-code)))
-
 
 (defvar project-find-functions)
 (declare-function project-try-vc "project")
@@ -416,7 +405,7 @@ entry at point are carried over, as with `kdb-claude-new'."
   (interactive)
   (let ((dir (file-name-as-directory (expand-file-name "claude-scratch" temporary-file-directory))))
     (make-directory dir t)
-    (kdb-claude--new-in dir)))
+    (kdb-claude--start-on-branch dir)))
 
 (defun kdb-claude-queue-edit ()
   "Change a message waiting in this project's session queue, in place.
@@ -756,6 +745,12 @@ reply, which outranks working."
   "Tab mark: a session there is still working."
   :group 'tab-bar)
 
+(defconst kdb-claude--states
+  '((input "●" kdb-claude-tab-input "needs you")
+    (done "✓" kdb-claude-tab-done "done")
+    (busy "◌" kdb-claude-tab-busy "working"))
+  "A session's state, as its mark, the mark's face and words.")
+
 (defun kdb-claude--tab-name-waiting (name tab i)
   "NAME marked when TAB, number I, has a session waiting for you or working.
 ● in the warning color: it needs your input (a permission request).
@@ -768,29 +763,22 @@ highlighted with the tab it belongs to.  For
             ;; mark would say it twice: only on text frames, or without SVG.
             ((not (and (memq 'kdb-tab-name-layout tab-bar-tab-name-format-functions)
                        (display-graphic-p) (image-type-available-p 'svg))))
-            (state (kdb-claude--tab-waiting tab (1- i)))
-            (mark (pcase state ('input "● ") ('done "✓ ") ('busy "◌ ")))
-            (face (pcase state ('input 'kdb-claude-tab-input) ('done 'kdb-claude-tab-done)
-                    ('busy 'kdb-claude-tab-busy))))
-      (let ((tab-face (get-text-property 0 'face name))
+            (state (assq (kdb-claude--tab-waiting tab (1- i)) kdb-claude--states)))
+      (let ((face (nth 2 state))
+            (tab-face (get-text-property 0 'face name))
             (at (if (string-match "\\`[0-9]+ " name) (match-end 0) 0)))
         (concat (substring name 0 at)
-                (propertize mark 'face (if tab-face (list face tab-face) face))
+                (propertize (concat (nth 1 state) " ") 'face (if tab-face (list face tab-face) face))
                 (substring name at)))
     name))
-
-(defun kdb-claude--buffer-state (buf)
-  "What session BUF is at: `input', `done', `busy', or nil (ready)."
-  (cdr (assq buf kdb-claude--waiting-drawn)))
 
 (defun kdb-claude--mode-line-state ()
   "This session's state, for its mode line: what it's at, in words."
   (when (derived-mode-p 'agent-shell-mode)
-    (pcase (kdb-claude--buffer-state (current-buffer))
-      ('input (propertize "● needs you" 'face 'kdb-claude-tab-input))
-      ('done (propertize "✓ done" 'face 'kdb-claude-tab-done))
-      ('busy (propertize "◌ working" 'face 'kdb-claude-tab-busy))
-      (_ (propertize "ready" 'face 'shadow)))))
+    (if-let* ((state (assq (cdr (assq (current-buffer) kdb-claude--waiting-drawn))
+                           kdb-claude--states)))
+        (propertize (concat (nth 1 state) " " (nth 3 state)) 'face (nth 2 state))
+      (propertize "ready" 'face 'shadow))))
 
 (defun kdb-claude--session-mode-line ()
   "A session's mode line: its state instead of a mode name and line number.
@@ -828,8 +816,6 @@ redraws only on a change."
 
 (defvar-local kdb-claude--artifacts nil
   "Files this session wrote, newest first.")
-(defvar-local kdb-claude--artifact-calls nil
-  "Tool calls already handled, since updates repeat.")
 (defvar kdb-claude--artifact-pane nil
   "(WINDOW . BUFFER): the pane and the document last put in it.")
 
@@ -1287,21 +1273,19 @@ With prefix arg COPY, copy its address instead (as w on a link does)."
       `(menu-item "Copy link address" ,(lambda () (interactive) (kdb-claude-copy-link pos)))))
   menu)
 
-(defun kdb-claude--note-artifact (buf id tool-call)
-  "Record the file tool call ID wrote in session BUF.
+(defun kdb-claude--note-artifact (buf tool-call)
+  "Record the file TOOL-CALL wrote in session BUF.
 Only Write calls, which create files; Edit ones change files already there.
 Files under a _temp/ folder are working files (the review skill writes
 many) and are left alone."
   (when (and (buffer-live-p buf)
              (equal (map-elt tool-call :status) "completed")
              (equal (map-elt tool-call :kind) "edit"))
-    (with-current-buffer buf
-      (unless (member id kdb-claude--artifact-calls)
-        (push id kdb-claude--artifact-calls)
-        (when-let* (((map-contains-key (map-elt tool-call :raw-input) 'content))
-                    (file (kdb-claude--tool-call-file tool-call))
-                    ((not (string-match-p "/_temp/" file))))
-          (setq kdb-claude--artifacts (cons file (delete file kdb-claude--artifacts))))))))
+    (when-let* (((map-contains-key (map-elt tool-call :raw-input) 'content))
+                (file (kdb-claude--tool-call-file tool-call))
+                ((not (string-match-p "/_temp/" file))))
+      (with-current-buffer buf
+        (setq kdb-claude--artifacts (cons file (delete file kdb-claude--artifacts)))))))
 
 (defun kdb-claude--track-emacs-session ()
   "Remember this shell's session as an Emacs one, for the history's Source.
@@ -1559,7 +1543,7 @@ never one you chose; the same for the tab."
           (rename-buffer (concat (buffer-name buf) agent-shell-viewport--suffix) t))))))
 
 (defun kdb-claude--track-artifacts ()
-  "Note the files this shell's session touches and writes; show documents.
+  "Note the files this shell's session touches and writes.
 Also gives its links a right-click \"Copy link address\"."
   (let ((buf (current-buffer)))
     (agent-shell-subscribe-to
@@ -1567,8 +1551,7 @@ Also gives its links a right-click \"Copy link address\"."
      :on-event (lambda (event)
                  (let ((data (map-elt event :data)))
                    (kdb-claude--note-seen-file buf (map-elt data :tool-call))
-                   (kdb-claude--note-artifact buf (map-elt data :tool-call-id)
-                                              (map-elt data :tool-call)))))
+                   (kdb-claude--note-artifact buf (map-elt data :tool-call)))))
     (add-hook 'context-menu-functions #'kdb-claude--link-context-menu nil t)))
 
 (defun kdb-reveal-in-file-manager (file)
@@ -1669,9 +1652,6 @@ Elsewhere, raw fenced blocks."
                      (re-search-forward "^[ \t]*#\\+end_src[ \t]*$" nil t))
             (push (list "org" beg (min (1+ (point)) (point-max))) blocks)))))
     (sort blocks (lambda (a b) (< (nth 1 a) (nth 1 b))))))
-
-;; Markdown fence languages -> org babel languages, where they differ.
-;; Shell blocks never get here: they run in a project shell.
 
 (declare-function org-escape-code-in-string "org-src")
 (defvar explicit-shell-file-name)

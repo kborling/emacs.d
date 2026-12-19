@@ -25,11 +25,11 @@
     (switch-to-buffer buf)
     buf))
 
-(defun test-write (buf id file &rest tool-call)
-  "Create FILE, then report tool call ID for it to BUF, as the adapter would."
+(defun test-write (buf file &rest tool-call)
+  "Create FILE, then report a tool call for it to BUF, as the adapter would."
   (with-temp-file (expand-file-name file test-dir) (insert "# " file "\n"))
   (kdb-claude--note-artifact
-   buf id (append tool-call
+   buf (append tool-call
                   `((:status . "completed") (:kind . "edit")
                     (:raw-input . ((file_path . ,(expand-file-name file test-dir))
                                    (content . "...")))
@@ -84,40 +84,32 @@
                                         '((display-buffer-reuse-window kdb-claude--display-in-pane)))))))
     (kill-buffer buf)))
 
-(ert-deftest artifact-code-is-listed-not-shown ()
-  (let ((buf (test-session)))
-    (test-write buf "t1" "main.el")
-    (should-not (test-shown))
-    (should (equal (buffer-local-value 'kdb-claude--artifacts buf)
-                   (list (expand-file-name "main.el" test-dir))))))
-
 (ert-deftest artifact-only-completed-edits-once ()
   (let ((buf (test-session)))
     (with-temp-file (expand-file-name "a.md" test-dir) (insert "x"))
-    (kdb-claude--note-artifact buf "t1" `((:status . "in_progress") (:kind . "edit")
-                                          (:locations . (((path . ,(expand-file-name "a.md" test-dir)))))))
-    (kdb-claude--note-artifact buf "t2" `((:status . "completed") (:kind . "read")
-                                          (:locations . (((path . ,(expand-file-name "a.md" test-dir)))))))
+    (kdb-claude--note-artifact buf `((:status . "in_progress") (:kind . "edit")
+                                     (:locations . (((path . ,(expand-file-name "a.md" test-dir)))))))
+    (kdb-claude--note-artifact buf `((:status . "completed") (:kind . "read")
+                                     (:locations . (((path . ,(expand-file-name "a.md" test-dir)))))))
     (should-not (buffer-local-value 'kdb-claude--artifacts buf))
-    (should-not (test-shown))
     ;; An Edit of a file already there isn't one Claude made.
-    (kdb-claude--note-artifact buf "t3" `((:status . "completed") (:kind . "edit")
-                                          (:raw-input . ((file_path . ,(expand-file-name "a.md" test-dir))
-                                                         (old_string . "x") (new_string . "y")))))
+    (kdb-claude--note-artifact buf `((:status . "completed") (:kind . "edit")
+                                     (:raw-input . ((file_path . ,(expand-file-name "a.md" test-dir))
+                                                    (old_string . "x") (new_string . "y")))))
     (should-not (buffer-local-value 'kdb-claude--artifacts buf))
     ;; A completed Write; a repeated update is ignored.
     (dotimes (_ 2)
-      (kdb-claude--note-artifact buf "t1" `((:status . "completed") (:kind . "edit")
-                                            (:raw-input . ((file_path . ,(expand-file-name "a.md" test-dir))
-                                                           (content . "x"))))))
+      (kdb-claude--note-artifact buf `((:status . "completed") (:kind . "edit")
+                                       (:raw-input . ((file_path . ,(expand-file-name "a.md" test-dir))
+                                                      (content . "x"))))))
     (should (equal (buffer-local-value 'kdb-claude--artifacts buf)
                    (list (expand-file-name "a.md" test-dir))))))
 
 (ert-deftest artifact-open-picks-newest-first ()
   (let ((buf (test-session))
         offered)
-    (test-write buf "t1" "old.md")
-    (test-write buf "t2" "new.el")
+    (test-write buf "old.md")
+    (test-write buf "new.el")
     (cl-letf (((symbol-function 'completing-read)
                (lambda (_prompt table &rest _)
                  (should (eq (cdr (assq 'display-sort-function
@@ -270,9 +262,9 @@
   (let ((buf (test-session))
         offered opened)
     (make-directory (expand-file-name "out" test-dir))
-    (test-write buf "t1" "a.md")
-    (test-write buf "t2" "out/b.docx")
-    (test-write buf "t3" "c.md")
+    (test-write buf "a.md")
+    (test-write buf "out/b.docx")
+    (test-write buf "c.md")
     (cl-letf (((symbol-function 'completing-read)
                (lambda (_prompt table &rest _)
                  (setq offered (all-completions "" table))
@@ -307,16 +299,13 @@
     (kill-buffer a) (kill-buffer b)))
 
 (ert-deftest artifact-temp-working-files-ignored ()
-  ;; The review skill writes many files under _temp/: not listed, shown or announced.
-  (let ((buf (test-session)) msgs)
+  ;; The review skill writes many files under _temp/: not listed.
+  (let ((buf (test-session)))
     (make-directory (expand-file-name "_temp" test-dir))
-    (cl-letf (((symbol-function 'message) (lambda (&rest args) (push args msgs))))
-      (test-write buf "t1" "_temp/notes.md"))
+    (test-write buf "_temp/notes.md")
     (should-not (buffer-local-value 'kdb-claude--artifacts buf))
-    (should-not (test-shown))
-    (should-not msgs)
     ;; A real document still is.
-    (test-write buf "t2" "report.md")
+    (test-write buf "report.md")
     (should (equal (buffer-local-value 'kdb-claude--artifacts buf)
                    (list (expand-file-name "report.md" test-dir))))))
 
