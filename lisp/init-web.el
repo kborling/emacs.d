@@ -130,30 +130,21 @@ their keys for the whole timeout.  The key is given back."
         (when (or (integerp event) (and (symbolp event) (not (mouse-event-p event))))
           (signal 'kdb-web-stopped nil))))))
 
-(defun kdb-web--give-back ()
-  "Give back the input held while waiting, in order, to be read next."
-  (when kdb-web--held
-    (setq unread-command-events (append (nreverse kdb-web--held) unread-command-events)
-          kdb-web--held nil)))
-
-(defmacro kdb-web--waiting (&rest body)
-  "Run BODY, which waits with `kdb-web--pause'; give back held input after.
-Input is held per wait: one nested in it (another session's call, served
-while this one waits) gives back only its own."
-  (declare (indent 0) (debug t))
-  `(let ((kdb-web--held nil))
-     (unwind-protect (progn ,@body) (kdb-web--give-back))))
-
 (defun kdb-web--poll (seconds interval done)
   "Call DONE every INTERVAL seconds until it returns non-nil; its value,
 or nil once SECONDS have gone.  A deadline, not `with-timeout': its timer
 could fire inside another call served during the wait, and unwind that
-one too, whose emacsclient then never got an answer."
+one too, whose emacsclient then never got an answer.  Input read while
+waiting is given back after, in order; it's held per wait: one nested in
+it (another session's call, served while this one waits) gives back only
+its own."
   (let ((deadline (+ (float-time) seconds))
+        (kdb-web--held nil)
         value)
-    (kdb-web--waiting
-      (while (and (not (setq value (funcall done))) (< (float-time) deadline))
-        (kdb-web--pause interval)))
+    (unwind-protect
+        (while (and (not (setq value (funcall done))) (< (float-time) deadline))
+          (kdb-web--pause interval))
+      (setq unread-command-events (append (nreverse kdb-web--held) unread-command-events)))
     value))
 
 (defun kdb-web--dead-p (xw)
@@ -286,13 +277,11 @@ each %s is where `kdb-web--menu-js' goes, put in or brought up to date.")
   const V = %d, k = window.__kdb;
   if (window.__kdbMenu && window.__kdbMenu.version === V) return;
   if (window.__kdbMenu) window.__kdbMenu.off();
-  let m = null;
+  let m = null, ac = null;
   const close = ev => {
     // The window itself is the target of blur, resize and some keys: no Node.
     if (!m || (ev && ev.target instanceof Node && m.contains(ev.target))) return;
-    m.remove(); m = null;
-    for (const t of ['mousedown', 'keydown', 'scroll']) removeEventListener(t, close, true);
-    removeEventListener('resize', close); removeEventListener('blur', close);
+    m.remove(); m = null; ac.abort();
   };
   // Right-click: our menu, unless shift is held (the browser's own) or the
   // page made its own: this runs after the page's handlers (bubbling, on
@@ -337,9 +326,10 @@ each %s is where `kdb-web--menu-js' goes, put in or brought up to date.")
     const r = m.getBoundingClientRect();
     m.style.left = Math.max(0, Math.min(e.clientX, innerWidth - r.width - 4)) + 'px';
     m.style.top = Math.max(0, Math.min(e.clientY, innerHeight - r.height - 4)) + 'px';
+    ac = new AbortController();
     setTimeout(() => {
-      for (const t of ['mousedown', 'keydown', 'scroll']) addEventListener(t, close, true);
-      addEventListener('resize', close); addEventListener('blur', close);
+      for (const t of ['mousedown', 'keydown', 'scroll', 'resize', 'blur'])
+        addEventListener(t, close, {capture: true, signal: ac.signal});
     });
   };
   addEventListener('contextmenu', open);
@@ -390,20 +380,18 @@ the page isn't being left, a second on it is taken as that."
           (kdb-web-js "location.href")))
 
 (defmacro kdb-web--settling (&rest body)
-  "BODY's value, after waiting for any page it set off loading (`kdb-web--settle')."
-  (declare (indent 0) (debug t))
-  `(let ((old (kdb-web--page-id))) (prog1 (progn ,@body) (kdb-web--settle old))))
-
-(defun kdb-web--settle (old)
-  "After an action on page OLD: if it set off loading another, wait for that.
+  "BODY's value, after waiting for any page it set off loading.
 As Playwright's actions do; one that loads nothing returns at once."
-  (when (kdb-web--poll
-         0.25 0.03
-         (lambda ()
-           (or (not (equal (kdb-web--page-id) old))
-               (equal (kdb-web--ignore-errors (kdb-web-js "window.__kdb && window.__kdb.leaving ? 'yes' : 'no'" 2))
-                      "yes"))))
-    (kdb-web--wait-load old)))
+  (declare (indent 0) (debug t))
+  `(let ((old (kdb-web--page-id)))
+     (prog1 (progn ,@body)
+       (when (kdb-web--poll
+              0.25 0.03
+              (lambda ()
+                (or (not (equal (kdb-web--page-id) old))
+                    (equal (kdb-web--ignore-errors (kdb-web-js "window.__kdb && window.__kdb.leaving ? 'yes' : 'no'" 2))
+                           "yes"))))
+         (kdb-web--wait-load old)))))
 
 (defun kdb-web-wait-idle (&optional timeout)
   "Wait until the page's fetch and XHR requests have been done for half a
@@ -440,19 +428,17 @@ A bare address is completed: localhost or an IP with http://, else https://."
          (concat "http://" url))
         (t (concat "https://" url))))
 
-(defun kdb-web--show (name lines)
-  "Show LINES (a string or a list of them) in a buffer called NAME."
-  (with-current-buffer (get-buffer-create name)
-    (let ((inhibit-read-only t))
-      (erase-buffer)
-      (insert (if (listp lines) (if lines (string-join lines "\n") "(none)") lines) "\n"))
-    (goto-char (point-min))
-    (special-mode)
-    (display-buffer (current-buffer))))
-
 (defun kdb-web--shown (name show value)
-  "VALUE, shown in buffer *kdb-web NAME* too if SHOW (from M-x)."
-  (when show (kdb-web--show (format "*kdb-web %s*" name) value))
+  "VALUE, shown in buffer *kdb-web NAME* too if SHOW (from M-x): a string
+or a list of them."
+  (when show
+    (with-current-buffer (get-buffer-create (format "*kdb-web %s*" name))
+      (let ((inhibit-read-only t))
+        (erase-buffer)
+        (insert (if (listp value) (if value (string-join value "\n") "(none)") value) "\n"))
+      (goto-char (point-min))
+      (special-mode)
+      (display-buffer (current-buffer))))
   value)
 
 (defun kdb-web-open (url &optional session show)
@@ -520,8 +506,7 @@ From M-x, choose one to show."
   (interactive)
   (require 'xwidget)
   (let* ((pages (seq-filter #'kdb-web--live-p
-                            (seq-uniq (append (mapcar #'car kdb-web--owners) kdb-web--pages
-                                              (delq nil (list (xwidget-webkit-last-session)))))))
+                            (seq-uniq (append (mapcar #'car kdb-web--owners) (kdb-web--watched)))))
          (lines (mapcar (lambda (xw)
                           (format "%s  %s%s" (buffer-name (xwidget-buffer xw)) (xwidget-webkit-uri xw)
                                   (if-let* ((id (cdr (assq xw kdb-web--owners)))) (format "  (session %s)" id) "")))
@@ -579,7 +564,49 @@ Then do again what asked it."
 
 ;;;; Reading it
 
-(defvar kdb-web--find-js)
+(defconst kdb-web--find-js "
+const shown = e => { const r = e.getBoundingClientRect(), s = getComputedStyle(e);
+  return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; };
+const plain = s => (s || '').replace(/\\s+/g, ' ').trim();
+const words = s => plain(s).toLowerCase();
+const roleOf = e => e.getAttribute('role') || ({A: e.hasAttribute('href') ? 'link' : '', BUTTON: 'button',
+  SELECT: 'combobox', TEXTAREA: 'textbox', H1: 'heading', H2: 'heading', H3: 'heading', H4: 'heading',
+  IMG: 'img', LI: 'listitem', NAV: 'navigation', MAIN: 'main', FORM: 'form', DIALOG: 'dialog'})[e.tagName]
+  || (e.tagName === 'INPUT' ? ({checkbox: 'checkbox', radio: 'radio', submit: 'button', button: 'button',
+       reset: 'button', range: 'slider', search: 'searchbox'})[e.type] || 'textbox' : '');
+const nameText = e => plain(e.getAttribute('aria-label') || (e.labels && e.labels[0] && e.labels[0].innerText)
+  || e.innerText || e.alt || e.title || (/^(submit|button|reset)$/.test(e.type) ? e.value : '') || e.placeholder);
+const nameOf = e => nameText(e).toLowerCase();
+const isField = e => /^(INPUT|TEXTAREA|SELECT)$/.test(e.tagName) || e.isContentEditable;
+const click = e => e.click ? e.click() : e.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true, view: window}));
+const changed = e => { e.dispatchEvent(new Event('input', {bubbles: true})); e.dispatchEvent(new Event('change', {bubbles: true})); };
+const labelText = e => plain(e.getAttribute('aria-label')
+  || (e.labels && [...e.labels].map(l => l.innerText).join(' ')) || e.placeholder || e.title);
+const find = loc => {
+  if (typeof loc === 'number') return document.querySelector('[data-kdb-ref=\"' + loc + '\"]');
+  const m = /^(text|label|placeholder|role)=([\\s\\S]*)$/.exec(loc);
+  if (!m) return document.querySelector(loc);
+  const how = m[1], want = words(m[2].replace(/^\"(.*)\"$/, '$1'));
+  const all = [...document.querySelectorAll('body *')].filter(shown);
+  if (how === 'label' || how === 'placeholder') {
+    const fields = all.filter(isField);
+    const has = e => how === 'placeholder' ? words(e.placeholder) : labelText(e).toLowerCase();
+    return fields.find(e => has(e) === want) || fields.find(e => has(e).includes(want));
+  }
+  if (how === 'role') {
+    const r = /^([a-z]+)(?:\\[name=\"?([^\"\\]]*)\"?\\])?$/.exec(want);
+    if (!r) return null;
+    const match = all.filter(e => roleOf(e) === r[1]);
+    return r[2] === undefined ? match[0]
+      : match.find(e => nameOf(e) === words(r[2])) || match.find(e => nameOf(e).includes(words(r[2])));
+  }
+  // text=: the innermost element saying it, exactly if one does.
+  const says = all.filter(e => words(e.innerText).includes(want));
+  const inner = says.filter(e => !says.some(o => o !== e && e.contains(o)));
+  return inner.find(e => words(e.innerText) === want) || inner[0];
+};"
+  "find(LOC): the element a snapshot number, CSS selector or text=, label=,
+placeholder=, role= locator names.")
 
 (defconst kdb-web--snapshot-js "
 (() => { %s
@@ -625,50 +652,6 @@ From M-x, in a buffer."
   (kdb-web--shown "snapshot" (called-interactively-p 'any) (kdb-web-js (format kdb-web--snapshot-js kdb-web--find-js))))
 
 ;;;; Finding and acting on elements
-
-(defconst kdb-web--find-js "
-const shown = e => { const r = e.getBoundingClientRect(), s = getComputedStyle(e);
-  return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; };
-const plain = s => (s || '').replace(/\\s+/g, ' ').trim();
-const words = s => plain(s).toLowerCase();
-const roleOf = e => e.getAttribute('role') || ({A: e.hasAttribute('href') ? 'link' : '', BUTTON: 'button',
-  SELECT: 'combobox', TEXTAREA: 'textbox', H1: 'heading', H2: 'heading', H3: 'heading', H4: 'heading',
-  IMG: 'img', LI: 'listitem', NAV: 'navigation', MAIN: 'main', FORM: 'form', DIALOG: 'dialog'})[e.tagName]
-  || (e.tagName === 'INPUT' ? ({checkbox: 'checkbox', radio: 'radio', submit: 'button', button: 'button',
-       reset: 'button', range: 'slider', search: 'searchbox'})[e.type] || 'textbox' : '');
-const nameText = e => plain(e.getAttribute('aria-label') || (e.labels && e.labels[0] && e.labels[0].innerText)
-  || e.innerText || e.alt || e.title || (/^(submit|button|reset)$/.test(e.type) ? e.value : '') || e.placeholder);
-const nameOf = e => nameText(e).toLowerCase();
-const isField = e => /^(INPUT|TEXTAREA|SELECT)$/.test(e.tagName) || e.isContentEditable;
-const click = e => e.click ? e.click() : e.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true, view: window}));
-const changed = e => { e.dispatchEvent(new Event('input', {bubbles: true})); e.dispatchEvent(new Event('change', {bubbles: true})); };
-const labelText = e => plain(e.getAttribute('aria-label')
-  || (e.labels && [...e.labels].map(l => l.innerText).join(' ')) || e.placeholder || e.title);
-const find = loc => {
-  if (typeof loc === 'number') return document.querySelector('[data-kdb-ref=\"' + loc + '\"]');
-  const m = /^(text|label|placeholder|role)=([\\s\\S]*)$/.exec(loc);
-  if (!m) return document.querySelector(loc);
-  const how = m[1], want = words(m[2].replace(/^\"(.*)\"$/, '$1'));
-  const all = [...document.querySelectorAll('body *')].filter(shown);
-  if (how === 'label' || how === 'placeholder') {
-    const fields = all.filter(isField);
-    const has = e => how === 'placeholder' ? words(e.placeholder) : labelText(e).toLowerCase();
-    return fields.find(e => has(e) === want) || fields.find(e => has(e).includes(want));
-  }
-  if (how === 'role') {
-    const r = /^([a-z]+)(?:\\[name=\"?([^\"\\]]*)\"?\\])?$/.exec(want);
-    if (!r) return null;
-    const match = all.filter(e => roleOf(e) === r[1]);
-    return r[2] === undefined ? match[0]
-      : match.find(e => nameOf(e) === words(r[2])) || match.find(e => nameOf(e).includes(words(r[2])));
-  }
-  // text=: the innermost element saying it, exactly if one does.
-  const says = all.filter(e => words(e.innerText).includes(want));
-  const inner = says.filter(e => !says.some(o => o !== e && e.contains(o)));
-  return inner.find(e => words(e.innerText) === want) || inner[0];
-};"
-  "find(LOC): the element a snapshot number, CSS selector or text=, label=,
-placeholder=, role= locator names.")
 
 (defconst kdb-web--locator-js "
 const locate = e => {
@@ -716,15 +699,15 @@ for `kdb-web-timeout' seconds, as do ACTION's own results that start with
 A USABLE action's dialogs are its own for a second after (one set off
 after an await)."
   (let ((script (format "(() => { %s
-  const e = find(%s); if (!e) return '!not there'; if (!shown(e)) return '!not visible';
-  if (%s && (e.disabled || e.getAttribute('aria-disabled') === 'true')) return '!disabled';
+  const usable = %s, e = find(%s); if (!e) return '!not there'; if (!shown(e)) return '!not visible';
+  if (usable && (e.disabled || e.getAttribute('aria-disabled') === 'true')) return '!disabled';
   const r = e.getBoundingClientRect(), mark = document.createElement('div');
   mark.style.cssText = 'position:fixed;pointer-events:none;z-index:2147483647;border:2px solid #e8a33d;border-radius:3px;'
     + 'left:' + (r.left - 3) + 'px;top:' + (r.top - 3) + 'px;width:' + (r.width + 2) + 'px;height:' + (r.height + 2) + 'px';
   document.documentElement.appendChild(mark); setTimeout(() => mark.remove(), 800);
-  if (%s && window.__kdb) window.__kdb.drivenUntil = performance.now() + 1000;
+  if (usable && window.__kdb) window.__kdb.drivenUntil = performance.now() + 1000;
   return (%s)(e%s); })()"
-                        kdb-web--find-js (json-encode loc) (if usable "true" "false") (if usable "true" "false") action
+                        kdb-web--find-js (if usable "true" "false") (json-encode loc) action
                         (mapconcat (lambda (a) (concat ", " (json-encode a))) args "")))
         result)
     (car (or (kdb-web--poll kdb-web-timeout 0.1
@@ -1039,9 +1022,9 @@ page's own scripts first.)"
     (add-hook 'xwidget-webkit-mode-hook #'xwidget-webkit-edit-mode)))
 
 (defconst kdb-web--watch-js
-  "!window.__kdb ? (document.readyState !== 'loading' && location.href !== 'about:blank' ? 'install' : 'wait')
+  "(function () { return (!window.__kdb ? (document.readyState !== 'loading' && location.href !== 'about:blank' ? 'install' : 'wait')
   : window.__kdb.ask ? (a => (window.__kdb.ask = null, a))(window.__kdb.ask)
-  : (e => e && (e.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(e.tagName)) ? 'typing' : 'ok')(document.activeElement)"
+  : (e => e && (e.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(e.tagName)) ? 'typing' : 'ok')(document.activeElement)); })()"
   "What the watch asks a page: was its menu used (inspect, locator) or did
 it ask a question (dialog); is it still to be set up: a page from before
 this file was loaded, or one still loading, set up (dark, say) once its
@@ -1079,7 +1062,7 @@ stalled page would pile up questions).  Stops once no page is left."
                           (< (gethash xw kdb-web--asked 0) (- (float-time) 2)))
                  (puthash xw (float-time) kdb-web--asked)
                  (kdb-web--exec
-                  xw (format "(function () { return (%s); })()" kdb-web--watch-js)
+                  xw kdb-web--watch-js
                   (lambda (answer) (kdb-web--answer xw answer)))))))))
 
 (defun kdb-web--answer (xw answer)
@@ -1130,7 +1113,7 @@ are the commands of the same names."
                       (if (string-match-p "dismissed" last)
                           (substitute-command-keys "  (\\<xwidget-webkit-mode-map>\\[kdb-web-accept-next-dialog] to say yes next time, then do it again)")
                         ""))))
-          ("inspect" (kdb-web--show "*kdb-web inspect*" (kdb-web-inspect "[data-kdb-picked]")))
+          ("inspect" (kdb-web--shown "inspect" t (kdb-web-inspect "[data-kdb-picked]")))
           (_ (when-let* ((cmd (alist-get ask '(("copy" . kdb-web-copy) ("copy-url" . kdb-web-copy-url)
                                                ("find" . kdb-web-find) ("goto" . kdb-web-goto)
                                                ("dark" . kdb-web-dark-mode) ("accept" . kdb-web-accept-next-dialog)
@@ -1156,7 +1139,6 @@ kept; `auto' the first where the page has them, else the second.")
   const root = document.documentElement, scheme = dark ? 'dark' : 'light', want = scheme + ' ' + how;
   if (root.dataset.kdbScheme === want) return root.dataset.kdbSchemeMode;
   // Undo the last mode.
-  const old = document.getElementById('kdb-dark'); if (old) old.remove();
   if (window.__kdbDark) document.adoptedStyleSheets = document.adoptedStyleSheets.filter(x => x !== window.__kdbDark);
   for (const [list, text] of window.__kdbMedia || []) { try { list.mediaText = text; } catch (e) {} }
   window.__kdbMedia = [];
@@ -1193,9 +1175,7 @@ kept; `auto' the first where the page has them, else the second.")
     const original = window.__kdbMatchMedia = window.matchMedia;
     window.matchMedia = q => {
       const m = /prefers-color-scheme:\\s*(dark|light)/.exec(q);
-      if (!m) return original.call(window, q);
-      return {matches: m[1] === scheme, media: q, onchange: null, addListener() {}, removeListener() {},
-              addEventListener() {}, removeEventListener() {}, dispatchEvent() { return false; }};
+      return original.call(window, !m ? q : m[1] === scheme ? yes : no);
     };
   }
   root.dataset.kdbScheme = want;
@@ -1228,13 +1208,18 @@ Read from a graphical frame: a daemon's own frame has none of the theme's."
   (format "%s(%s, %s)" kdb-web--dark-js (if (kdb-web--dark-p) "true" "false")
           (json-encode (symbol-name kdb-web-dark-style))))
 
+(defun kdb-web--dark-all (&optional except)
+  "Put the open pages but EXCEPT in the current mode."
+  (dolist (xw (kdb-web--watched))
+    (unless (eq xw except)
+      (kdb-web--exec xw (kdb-web--dark-script)))))
+
 (defun kdb-web--follow-theme (&rest _)
   "Pages dark with a dark Emacs theme, light with a light one, all of them.
 For `enable-theme-functions': S-t, s-T, `load-theme'."
   (setq kdb-web--dark 'theme)
   (when (featurep 'xwidget-internal)
-    (dolist (xw (kdb-web--watched))
-      (kdb-web--exec xw (kdb-web--dark-script)))))
+    (kdb-web--dark-all)))
 
 (add-hook 'enable-theme-functions #'kdb-web--follow-theme)
 
@@ -1246,9 +1231,7 @@ Returns how this page went: site, invert or light."
   (interactive (list (not (kdb-web--dark-p))))
   (when (memq dark '(site invert auto)) (setq kdb-web-dark-style dark))
   (setq kdb-web--dark (and dark t))
-  (dolist (xw (kdb-web--watched))
-    (unless (eq xw (kdb-web--session))
-      (kdb-web--exec xw (kdb-web--dark-script))))
+  (kdb-web--dark-all (kdb-web--session))
   (let ((how (kdb-web-js (kdb-web--dark-script))))
     (when (called-interactively-p 'any) (message "Pages: %s" how))
     how))
