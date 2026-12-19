@@ -16,10 +16,7 @@
         vc-git-print-log-follow t
         vc-git-log-edit-summary-target-len 50
         vc-git-log-edit-summary-max-len 70
-        vc-suppress-confirm t
-        ;; Off: diff-hl's background git calls were logged on every save, and
-        ;; diff-index's exit code 1 ("has changes") as "Failed in background".
-        vc-command-messages nil)
+        vc-suppress-confirm t)
   ;; No custom `vc-git-log-switches': a --pretty format leaves log-view no
   ;; "commit HASH" lines, so n/p, diff, annotate and find-revision in a log
   ;; find nothing.  The branch log (L) is one line per commit already.
@@ -38,74 +35,38 @@
   :config
   (add-hook 'log-view-mode-hook (lambda () (setq-local truncate-lines t) (hl-line-mode 1)))
 
-  ;; Quick diff for commit at point
+  (defun kdb-log-view--with-hash (fn)
+    "Call FN with the commit hash at point in log view."
+    (if-let* ((hash (or (log-view-current-tag)
+                        (save-excursion
+                          (beginning-of-line)
+                          (when (re-search-forward "\\b\\([0-9a-f]\\{7,40\\}\\)\\b"
+                                                   (line-end-position) t)
+                            (match-string 1))))))
+        (funcall fn hash)
+      (message "No commit hash found at point")))
+
   (defun kdb-log-view-show-commit-diff ()
     "Show diff for the commit at point in log view."
     (interactive)
-    (let ((commit-hash (or (log-view-current-tag)
-                           (save-excursion
-                             (beginning-of-line)
-                             (when (re-search-forward "\\b\\([0-9a-f]\\{7,40\\}\\)\\b" 
-                                                     (line-end-position) t)
-                               (match-string 1))))))
-      (if commit-hash
-          (kdb-vc-commit-show-diff-in-buffer commit-hash)
-        (message "No commit hash found at point"))))
-  
+    (kdb-log-view--with-hash #'kdb-vc-commit-show-diff-in-buffer))
+
   (defun kdb-log-view-show-commit-stat ()
     "Show commit stats without the full diff."
     (interactive)
-    (let ((commit-hash (or (log-view-current-tag)
-                           (save-excursion
-                             (beginning-of-line)
-                             (when (re-search-forward "\\b\\([0-9a-f]\\{7,40\\}\\)\\b" 
-                                                     (line-end-position) t)
-                               (match-string 1))))))
-      (if commit-hash
-          (kdb-vc-commit-show-stat-in-buffer commit-hash)
-        (message "No commit hash found at point"))))
-  
+    (kdb-log-view--with-hash
+     (lambda (hash) (kdb-vc--show "*Commit Info*" (list "show" "--stat" "--format=fuller" hash) t))))
+
   (defun kdb-vc-commit-show-diff-in-buffer (hash)
-    "Show diff for commit HASH in a side buffer."
-    (let ((buf (get-buffer-create "*Commit Diff*"))
-          (root (kdb-vc-root)))
-      (with-current-buffer buf
-        (setq default-directory root)
-        (let ((inhibit-read-only t))
-          (erase-buffer)
-          (diff-mode)
-          (kdb-commit-diff-mode 1)  ; Enable navigation mode
-          ;; Store commit hash for navigation
-          (setq-local kdb-current-commit-hash hash)
-          ;; Add header with navigation hints
-          (insert (propertize (format "Commit: %s | [N]ext [P]revious [q]uit\n" hash)
-                             'face 'font-lock-comment-face))
-          (insert (make-string 70 ?─) "\n")
-          ;; Show the commit message and diff
-          (insert (kdb-vc-git-output "show" "--stat" "--patch" hash))
-          (goto-char (point-min))))
-      ;; Display in side window
-      (display-buffer buf
-                      '((display-buffer-in-side-window)
-                        (side . right)
-                        (window-width . 0.5)))))
-  
-  (defun kdb-vc-commit-show-stat-in-buffer (hash)
-    "Show commit stats for HASH in a side buffer."
-    (let ((buf (get-buffer-create "*Commit Info*"))
-          (root (kdb-vc-root)))
-      (with-current-buffer buf
-        (setq default-directory root)
-        (let ((inhibit-read-only t))
-          (erase-buffer)
-          (insert (kdb-vc-git-output "show" "--stat" "--format=fuller" hash))
-          (goto-char (point-min))
-          (diff-mode)))
-      ;; Display in side window
-      (display-buffer buf
-                      '((display-buffer-in-side-window)
-                        (side . right)
-                        (window-width . 0.5)))))
+    "Show diff for commit HASH in a side buffer, N and P for its neighbours."
+    (with-current-buffer (kdb-vc--show "*Commit Diff*" (list "show" "--stat" "--patch" hash) t)
+      (kdb-commit-diff-mode 1)
+      (setq-local kdb-current-commit-hash hash)
+      (let ((inhibit-read-only t))
+        (insert (propertize (format "Commit: %s | [N]ext [P]revious [q]uit\n" hash)
+                            'face 'font-lock-comment-face)
+                (make-string 70 ?─) "\n")
+        (goto-char (point-min)))))
   
   ;; Navigation in commit diff buffer
   (defun kdb-commit-diff-show-next ()
@@ -154,13 +115,11 @@
 
 ;; VC-msg - Show commit messages for current line
 (use-package vc-msg
-  :ensure t
   :config
   (setq vc-msg-git-show-commit-function #'kdb-vc-commit-show))
 
 ;; Diff-hl - changed-line indicators in the fringe + hunk-level staging
 (use-package diff-hl
-  :ensure t
   :demand t
   :config
   (global-diff-hl-mode 1)
@@ -198,6 +157,26 @@ branch names need no quoting (and none goes wrong on Windows' cmd)."
     (with-output-to-string
       (with-current-buffer standard-output
         (apply #'process-file "git" nil t nil args)))))
+
+(defun kdb-vc--show (name args &optional side)
+  "Show git ARGS' output in diff-mode buffer NAME, at the root; return it.
+SIDE puts it in a side window on the right, else it is popped to."
+  (let ((output (apply #'kdb-vc-git-output args))
+        (root (kdb-vc-root))
+        (buf (get-buffer-create name)))
+    (with-current-buffer buf
+      (setq default-directory root)
+      (let ((inhibit-read-only t))
+        (erase-buffer)
+        (insert output)
+        (diff-mode)
+        (goto-char (point-min))))
+    (if side
+        (display-buffer buf '((display-buffer-in-side-window)
+                              (side . right)
+                              (window-width . 0.5)))
+      (pop-to-buffer buf))
+    buf))
 
 (defun kdb-vc-git-lines (&rest args)
   "Lines git ARGS prints at the repository root."
@@ -311,7 +290,7 @@ else this buffer's file, else nil."
     ("r l" "List" kdb-vc-remote-list)
     ("r a" "Add" kdb-vc-remote-add)
     ("r u" "Set URL" kdb-vc-remote-set-url)
-    ("C" "Clone" kdb-vc-clone)]]
+    ("C" "Clone" vc-clone)]]
   
   [["Changes"
     ("a" "Add/Stage" kdb-vc-git-stage)
@@ -346,9 +325,7 @@ else this buffer's file, else nil."
   (let* ((remote (read-string "Remote name (default: origin): " "origin"))
          (url (read-string "New URL: ")))
     (when (and remote url (not (string-empty-p url)))
-      (shell-command (format "git remote set-url %s %s"
-                             (shell-quote-argument remote)
-                             (shell-quote-argument url)))
+      (kdb-vc-git-run "remote" "set-url" remote url)
       (message "Remote '%s' URL updated to: %s" remote url))))
 
 (defun kdb-vc-remote-add ()
@@ -357,9 +334,7 @@ else this buffer's file, else nil."
   (let* ((remote (read-string "Remote name: "))
          (url (read-string "Remote URL: ")))
     (when (and remote url (not (string-empty-p url)) (not (string-empty-p remote)))
-      (shell-command (format "git remote add %s %s"
-                             (shell-quote-argument remote)
-                             (shell-quote-argument url)))
+      (kdb-vc-git-run "remote" "add" remote url)
       (message "Remote '%s' added with URL: %s" remote url))))
 
 (defun kdb-vc-git-amend ()
@@ -443,7 +418,7 @@ For history surgery vc doesn't cover: interactive rebase, cherry-pick."
 (defun kdb-vc-git-list-tags ()
   "List all tags in the repository."
   (interactive)
-  (let ((tags (shell-command-to-string "git tag -l --sort=-version:refname")))
+  (let ((tags (kdb-vc-git-output "tag" "-l" "--sort=-version:refname")))
     (if (string-empty-p (string-trim tags))
         (message "No tags found")
       (with-current-buffer (get-buffer-create "*Git Tags*")
@@ -473,39 +448,20 @@ For history surgery vc doesn't cover: interactive rebase, cherry-pick."
   ;; Async: git may open an editor (emacsclient) that this Emacs must serve.
   (async-shell-command (concat "git " command) "*Git Output*"))
 
-;; Commit hash lookup functions
 (defun kdb-vc-commit-show (hash)
   "Show detailed information about a commit hash."
   (interactive "sCommit hash: ")
-  (let ((output (kdb-vc-git-output "show" "--stat" "--pretty=fuller" hash))
-        (root (kdb-vc-root)))
-    (with-current-buffer (get-buffer-create "*Commit Details*")
-      (setq default-directory root)
-      (erase-buffer)
-      (insert output)
-      (diff-mode)
-      (goto-char (point-min))
-      (pop-to-buffer (current-buffer)))))
+  (kdb-vc--show "*Commit Details*" (list "show" "--stat" "--pretty=fuller" hash)))
 
 (defun kdb-vc-commit-diff (hash)
   "Show diff for a specific commit HASH."
   (interactive "sCommit hash: ")
-  (let ((output (kdb-vc-git-output "show" "--format=" hash))
-        (root (kdb-vc-root)))
-    (with-current-buffer (get-buffer-create "*Commit Diff*")
-      (setq default-directory root)
-      (erase-buffer)
-      (insert output)
-      (diff-mode)
-      (goto-char (point-min))
-      (pop-to-buffer (current-buffer)))))
-
-(defalias 'kdb-vc-clone 'vc-clone)
+  (kdb-vc--show "*Commit Diff*" (list "show" "--format=" hash)))
 
 (defun kdb-vc-remote-list ()
   "List all remotes with their URLs."
   (interactive)
-  (let ((output (shell-command-to-string "git remote -v")))
+  (let ((output (kdb-vc-git-output "remote" "-v")))
     (if (string-empty-p (string-trim output))
         (message "No remotes configured")
       (with-current-buffer (get-buffer-create "*VC Remotes*")
@@ -515,6 +471,20 @@ For history surgery vc doesn't cover: interactive rebase, cherry-pick."
         (goto-char (point-min))
         (pop-to-buffer (current-buffer))))))
 
+;; Smerge mode for handling merge conflicts
+(use-package smerge-mode
+  :ensure nil
+  :bind (:map smerge-mode-map
+         ("C-c m n" . smerge-next)
+         ("C-c m p" . smerge-prev)
+         ("C-c m a" . smerge-keep-upper)
+         ("C-c m b" . smerge-keep-lower)
+         ("C-c m m" . smerge-keep-all)
+         ("C-c m c" . smerge-keep-current)
+         ("C-c m e" . smerge-ediff)
+         ("C-c m r" . smerge-resolve)
+         ("C-c m R" . smerge-refine)))
+
 ;; VC-dir Enhancements
 (use-package vc-dir
   :ensure nil
@@ -523,24 +493,8 @@ For history surgery vc doesn't cover: interactive rebase, cherry-pick."
   ;; Better defaults for cleaner UI
   (setq vc-dir-auto-hide-up-to-date t)     ; hide unchanged files after a refresh
   ;; Added to, not replaced: init.el's project settings put "elpa" etc. here.
-  (dolist (dir '(".git" ".hg" ".svn" "node_modules" ".venv"))
+  (dolist (dir '("node_modules" ".venv"))
     (add-to-list 'vc-directory-exclusion-list dir))
-
-  ;; === MERGE CONFLICT RESOLUTION === ;;
-  
-  ;; Smerge mode for handling merge conflicts
-  (use-package smerge-mode
-    :ensure nil
-    :bind (:map smerge-mode-map
-           ("C-c m n" . smerge-next)
-           ("C-c m p" . smerge-prev)
-           ("C-c m a" . smerge-keep-upper)
-           ("C-c m b" . smerge-keep-lower)
-           ("C-c m m" . smerge-keep-all)
-           ("C-c m c" . smerge-keep-current)
-           ("C-c m e" . smerge-ediff)
-           ("C-c m r" . smerge-resolve)
-           ("C-c m R" . smerge-refine)))
 
   ;; Useful VC helper functions from emacs-solo
   (defun kdb-vc-browse-remote ()
@@ -572,23 +526,6 @@ For history surgery vc doesn't cover: interactive rebase, cherry-pick."
           (find-file (expand-file-name file root)))
         (message "Resolve with: C-c m n/p (navigate) C-c m a (mine) C-c m b (theirs) C-c m e (ediff)"))))
   
-  (defun kdb-vc-dir-mark-same-state ()
-    "Mark all files with same state as current file."
-    (interactive)
-    (let ((file (vc-dir-current-file)))
-      (when file
-        (let ((state (vc-state file)))
-          (cond
-           ((eq state 'unregistered)
-            (vc-dir-mark-unregistered-files)
-            (message "Marked all unregistered files"))
-           ((memq state '(edited added removed))
-            (vc-dir-mark-registered-files) 
-            (message "Marked all registered files"))
-           (t
-            (vc-dir-mark-all-files t)
-            (message "Marked all files")))))))
-
   ;; Show only modified files
   (defun kdb-vc-dir-show-only-modified ()
     "Show only modified files in vc-dir."
@@ -663,30 +600,24 @@ Marked untracked files are registered automatically first."
     (interactive)
     (message "VC-Dir: [d]iff [D]iff-all [SPC]mark [a]mark-same-type [c]ommit [C]onflicts [h/x]hide [r]evert [s]ummary | log-edit: C-c C-d diff, C-c C-e amend"))
 
-  ;; Set up keybindings using define-key instead of :bind
-  (with-eval-after-load 'vc-dir
-    (define-key vc-dir-mode-map (kbd "h") 'vc-dir-hide-up-to-date)
-    (define-key vc-dir-mode-map (kbd "H") 'kdb-vc-dir-toggle-all)
-    (define-key vc-dir-mode-map (kbd "M") 'kdb-vc-dir-show-only-modified)
-    (define-key vc-dir-mode-map (kbd "c") 'kdb-vc-dir-quick-commit)
-    (define-key vc-dir-mode-map (kbd "a") 'kdb-vc-dir-mark-same-state)
-    (define-key vc-dir-mode-map (kbd "s") 'kdb-vc-dir-summary)
-    (define-key vc-dir-mode-map (kbd "P") 'vc-push)
-    (define-key vc-dir-mode-map (kbd "F") 'vc-update)
-    (define-key vc-dir-mode-map (kbd "b") 'vc-switch-branch)
-    (define-key vc-dir-mode-map (kbd "l") 'vc-print-log)
-    (define-key vc-dir-mode-map (kbd "=") 'vc-diff)
-    (define-key vc-dir-mode-map (kbd "g") 'revert-buffer)
-    (define-key vc-dir-mode-map (kbd "r") 'kdb-vc-revert-file)
-    (define-key vc-dir-mode-map (kbd "k") 'vc-dir-delete-file)
-    (define-key vc-dir-mode-map (kbd "!") 'vc-dir-ignore)
-    ;; New diff-related keybindings
-    (define-key vc-dir-mode-map (kbd "d") 'vc-diff)
-    (define-key vc-dir-mode-map (kbd "D") 'vc-root-diff)
-    (define-key vc-dir-mode-map (kbd "SPC") 'vc-dir-mark)
-    (define-key vc-dir-mode-map (kbd "?") 'kdb-vc-dir-help)
-    (define-key vc-dir-mode-map (kbd "C") 'kdb-vc-resolve-conflicts)
-    (define-key vc-dir-mode-map (kbd "B") 'kdb-vc-browse-remote))
+  (define-key vc-dir-mode-map (kbd "h") 'vc-dir-hide-up-to-date)
+  (define-key vc-dir-mode-map (kbd "H") 'kdb-vc-dir-toggle-all)
+  (define-key vc-dir-mode-map (kbd "M") 'kdb-vc-dir-show-only-modified)
+  (define-key vc-dir-mode-map (kbd "c") 'kdb-vc-dir-quick-commit)
+  (define-key vc-dir-mode-map (kbd "a") 'vc-dir-mark-all-files)
+  (define-key vc-dir-mode-map (kbd "s") 'kdb-vc-dir-summary)
+  (define-key vc-dir-mode-map (kbd "F") 'vc-update)
+  (define-key vc-dir-mode-map (kbd "b") 'vc-switch-branch)
+  (define-key vc-dir-mode-map (kbd "g") 'revert-buffer)
+  (define-key vc-dir-mode-map (kbd "r") 'kdb-vc-revert-file)
+  (define-key vc-dir-mode-map (kbd "k") 'vc-dir-delete-file)
+  (define-key vc-dir-mode-map (kbd "!") 'vc-dir-ignore)
+  ;; New diff-related keybindings
+  (define-key vc-dir-mode-map (kbd "d") 'vc-diff)
+  (define-key vc-dir-mode-map (kbd "SPC") 'vc-dir-mark)
+  (define-key vc-dir-mode-map (kbd "?") 'kdb-vc-dir-help)
+  (define-key vc-dir-mode-map (kbd "C") 'kdb-vc-resolve-conflicts)
+  (define-key vc-dir-mode-map (kbd "B") 'kdb-vc-browse-remote)
   
   ;; Auto-refresh and enhance display
   ;; g keeps vc-dir's own refresh; s gives the summary once the status is in.
@@ -694,15 +625,6 @@ Marked untracked files are registered automatically first."
             (lambda ()
               (hl-line-mode 1)
               (display-line-numbers-mode -1))))  ; Cleaner without line numbers
-
-;; Better commit message interface
-(setq log-edit-confirm 'changed
-      log-edit-keep-buffer nil
-      log-edit-require-final-newline t
-      log-edit-setup-add-author nil)
-
-;; Keybinding is set in init.el via autoload
-;; (global-set-key (kbd "C-c g") 'kdb-vc-transient)
 
 (provide 'init-vc)
 ;;; init-vc.el ends here
