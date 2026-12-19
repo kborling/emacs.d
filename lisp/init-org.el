@@ -6,6 +6,7 @@
 ;;; Code:
 
 (defvar org-directory)
+(defvar org-mode-map)
 
 (defun kdb/org-agenda-files (&optional dir)
   "The agenda files and folders under DIR (default `org-directory') that exist.
@@ -27,7 +28,6 @@ The folder's file is created by the first capture into it."
       (expand-file-name "inbox/inbox.org" dir))))
 
 (use-package org
-  ;; :ensure nil
   :config
   (unless (file-directory-p "~/.org/")
     (make-directory "~/.org/" t))
@@ -48,8 +48,7 @@ The folder's file is created by the first capture into it."
         org-insert-heading-respect-content t
         org-fontify-quote-and-verse-blocks t
         org-fontify-whole-heading-line t
-        org-fontify-done-headline t
-        org-cycle-separator-lines 2)
+        org-fontify-done-headline t)
 
   (setq org-confirm-babel-evaluate nil
         org-src-window-setup 'current-window
@@ -63,7 +62,6 @@ The folder's file is created by the first capture into it."
         ;; Agenda builds skip each file's startup (folding, inline images).
         org-agenda-inhibit-startup t
         org-log-done 'time
-        org-agenda-include-diary nil
         org-agenda-start-on-weekday nil
         org-agenda-span 7
         org-agenda-skip-scheduled-if-done t
@@ -204,14 +202,8 @@ The folder's file is created by the first capture into it."
         org-appear-autokeywords t
         org-appear-inside-latex t))
 
-;; Smart word wrapping that preserves tables
-(defun kdb/org-setup-wrapping ()
-  "Set up smart word wrapping for org-mode."
-  (visual-line-mode 1)
-  (setq-local word-wrap t
-              truncate-lines nil))
-
-(add-hook 'org-mode-hook #'kdb/org-setup-wrapping)
+;; Sets word-wrap and truncate-lines nil itself
+(add-hook 'org-mode-hook #'visual-line-mode)
 
 ;; Scratch notes — draft in a throwaway buffer, file into org when done
 (defun kdb/note-new (&optional with-template)
@@ -433,13 +425,8 @@ there; the markdown is untouched.  Exports are named after its file."
       (org-export-dispatch))))
 
 
-;; Org-mode specific keybinding for wrapping in source blocks
-(with-eval-after-load 'org
-  (define-key org-mode-map (kbd "C-c o b") 'kdb/org-wrap-source-block))
-
 ;; Screenshots and image paste
-(setq org-yank-image-save-method "~/.org/images/"
-      org-yank-image-file-name-function 'org-yank-image-autogen-filename)
+(setq org-yank-image-save-method "~/.org/images/")
 
 (defun kdb/org-screenshot ()
   "Take a screenshot and insert into current org buffer.
@@ -468,24 +455,17 @@ macOS: interactive region select. Linux: scrot/maim. Windows: snippingtool."
       (org-display-inline-images nil t)
       (message "Screenshot inserted"))))
 
-(with-eval-after-load 'org
-  (define-key org-mode-map (kbd "C-c o S") #'kdb/org-screenshot)
-  (define-key org-mode-map (kbd "C-c o y") #'yank-media))
-
 ;; Show images inline by default
 (setq org-startup-with-inline-images t)
 
 
 ;; Export backends
 (with-eval-after-load 'ox
-  (require 'ox-md)
-  (require 'ox-html)
-  (require 'ox-odt)
+  (require 'ox-md)                      ; html and odt load with ox
 
   (setq org-export-with-broken-links 'mark
         org-export-with-smart-quotes t
         org-export-with-sub-superscripts '{}
-        org-export-preserve-breaks nil
         org-export-with-section-numbers nil
         org-html-validation-link nil
         org-html-head-include-default-style nil
@@ -493,7 +473,6 @@ macOS: interactive region select. Linux: scrot/maim. Windows: snippingtool."
 
 ;; CSV support
 (use-package csv-mode
-  :ensure t
   :mode "\\.csv\\'"
   :config
   (setq csv-separators '("," ";" "\t")))
@@ -528,15 +507,6 @@ with open(sys.argv[2],'w',newline='') as f:
       (delete-file csv)
       (user-error "Couldn't convert %s" (file-name-nondirectory file)))
     csv))
-
-(defun kdb/xlsx-to-csv (file)
-  "Convert FILE (.xlsx) to CSV and open it, read-only, in csv-mode."
-  (interactive "fOpen Excel file: ")
-  (find-file (kdb/xlsx-convert file))
-  (csv-mode)
-  (csv-align-fields nil (point-min) (point-max))
-  (setq buffer-read-only t)
-  (message "Opened %s (converted to CSV)" (file-name-nondirectory file)))
 
 (defun kdb/org-table-to-xlsx ()
   "Export current org table to Excel (.xlsx) via CSV."
@@ -636,21 +606,6 @@ opening another that `find-file' would then put back over."
       (insert "</body></html>"))
     (eww-open-file html-file)))
 
-(defun kdb/org-to-markdown ()
-  "Export current org buffer or region to markdown and open in a buffer."
-  (interactive)
-  (let ((buf (generate-new-buffer
-              (format "*%s.md*" (file-name-base (or buffer-file-name "export"))))))
-    (if (use-region-p)
-        (let ((text (buffer-substring (region-beginning) (region-end))))
-          (with-current-buffer buf
-            (insert (org-export-string-as text 'md t))))
-      (org-export-to-buffer 'md (buffer-name buf)))
-    (with-current-buffer buf
-      (markdown-mode)
-      (goto-char (point-min)))
-    (switch-to-buffer buf)))
-
 (defun kdb/export-deliverable ()
   "Export current buffer to a deliverable format.
 Uses built-in org export where possible, pandoc for DOCX/PDF."
@@ -702,8 +657,10 @@ Uses built-in org export where possible, pandoc for DOCX/PDF."
         (message "Converted to %s" out-file)
       (message "Pandoc conversion failed"))))
 
-(with-eval-after-load 'org
-  (define-key org-mode-map (kbd "C-c o x") #'kdb/export-deliverable))
+(keymap-set org-mode-map "C-c o b" #'kdb/org-wrap-source-block)
+(keymap-set org-mode-map "C-c o S" #'kdb/org-screenshot)
+(keymap-set org-mode-map "C-c o y" #'yank-media)
+(keymap-set org-mode-map "C-c o x" #'kdb/export-deliverable)
 (with-eval-after-load 'markdown-mode
   (define-key markdown-mode-map (kbd "C-c C-p") #'kdb/markdown-preview))
 
