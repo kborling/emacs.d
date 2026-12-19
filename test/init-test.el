@@ -710,17 +710,6 @@
                            " sslmode='require' password='eyJ.tok'\"\n")))
     (should (equal (kdb-sql--use-command '(:product ms :server "s") "a]b") "USE [a]]b];\ngo\n"))))
 
-(ert-deftest term-buffer-closes-after-terms-own-sentinel ()
-  (let* ((buf (generate-new-buffer " *term test*"))
-         (proc (make-pipe-process :name "term-test" :buffer buf :noquery t))
-         (live-in-term-sentinel nil))
-    (set-process-sentinel proc (lambda (&rest _)
-                                 (push (buffer-live-p buf) live-in-term-sentinel)))
-    (with-current-buffer buf (run-hooks 'term-exec-hook))
-    (funcall (process-sentinel proc) proc "finished\n")
-    (should (car (last live-in-term-sentinel)))   ; term's ran, buffer still there
-    (should-not (buffer-live-p buf))))
-
 (ert-deftest fido-keeps-orderless-and-scrolling ()
   (require 'icomplete)
   (require 'orderless)
@@ -880,7 +869,7 @@
       (kill-buffer))
     (delete-file file))
   ;; The time, battery and Claude count are on the tab bar, not each pane;
-  ;; with no tab bar, or one without them (EXWM's before), each pane has them.
+  ;; with no tab bar, or one without them, each pane has them.
   (let ((global-mode-string '("" "12:00")) seen)
     (tab-bar-mode 1)
     (unwind-protect

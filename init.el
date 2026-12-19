@@ -276,28 +276,20 @@ they were in them; side panels stay put."
     ;; Not `delete-other-windows': it deletes side windows too.
     (mapc #'delete-window (cdr wins))
     (let ((new
-           (pcase layout
-             ('columns (let ((ws (list (selected-window))))
-                         (dotimes (_ (1- n)) (push (split-window (car ws) nil 'right) ws))
-                         (nreverse ws)))
-             ('rows (let ((ws (list (selected-window))))
-                      (dotimes (_ (1- n)) (push (split-window (car ws) nil 'below) ws))
-                      (nreverse ws)))
-             ('main (let* ((first (selected-window))
-                           (stack (split-window first (round (* 0.6 (window-total-width first))) 'right))
-                           (ws (list stack)))
-                      (dotimes (_ (- n 2)) (push (split-window (car ws) nil 'below) ws))
-                      (cons first (nreverse ws))))
-             ('grid (let* ((cols (ceiling (sqrt n))) (rows (ceiling n (float cols)))
-                           (row-wins (let ((ws (list (selected-window))))
-                                       (dotimes (_ (1- rows)) (push (split-window (car ws) nil 'below) ws))
-                                       (nreverse ws)))
-                           all)
-                      (dolist (r row-wins)
-                        (let ((ws (list r)))
-                          (dotimes (_ (1- (min cols (- n (length all))))) (push (split-window (car ws) nil 'right) ws))
-                          (setq all (append all (nreverse ws)))))
-                      all)))))
+           (cl-flet ((split (w k side)   ; W and K new windows after it, in order
+                       (let ((ws (list w)))
+                         (dotimes (_ k) (push (split-window (car ws) nil side) ws))
+                         (nreverse ws))))
+             (pcase layout
+               ('columns (split (selected-window) (1- n) 'right))
+               ('rows (split (selected-window) (1- n) 'below))
+               ('main (let ((first (selected-window)))
+                        (cons first (split (split-window first (round (* 0.6 (window-total-width first))) 'right)
+                                           (- n 2) 'below))))
+               ('grid (let* ((cols (ceiling (sqrt n))) (rows (ceiling n (float cols))) all)
+                        (dolist (r (split (selected-window) (1- rows) 'below))
+                          (setq all (append all (split r (1- (min cols (- n (length all)))) 'right))))
+                        all))))))
       (balance-windows (window-main-window))
       (when (eq layout 'main)
         (window-resize (car new) (- (round (* 0.6 (window-total-width (window-main-window))))
@@ -330,7 +322,6 @@ they were in them; side panels stay put."
 ;; A thin line between side-by-side panes; stacked ones have mode lines.
 (setq window-divider-default-places 'right-only
       window-divider-default-right-width 2)
-(add-hook 'after-init-hook #'window-divider-mode)
 
 ;; Popup/window management — consistent buffer placement
 (setq display-buffer-alist
@@ -423,11 +414,9 @@ they were in them; side panels stay put."
  completion-cycle-threshold 5
  delete-by-moving-to-trash t)
 
-;; Emacs 31+ features
-(when (boundp 'kill-region-dwim)
-  (setq kill-region-dwim 'kill-word
-        split-window-preferred-direction 'longest
-        mode-line-collapse-minor-modes t))
+(setq kill-region-dwim 'kill-word
+      split-window-preferred-direction 'longest
+      mode-line-collapse-minor-modes t)
 
 ;; Clean mode line
 (setq mode-line-compact 'long
@@ -536,8 +525,7 @@ A chat or a shell isn't a file: changed all the time, and nothing to save."
 (add-hook 'post-command-hook #'kdb-scroll--post-command)
 
 ;; Contextual menu with right mouse button
-(when (or (display-graphic-p) (daemonp))
-  (context-menu-mode))
+(context-menu-mode)
 
 ;; Auto-scroll Messages buffer when displayed
 (defun kdb-messages-buffer-advice (buffer &optional _action _frame)
@@ -551,9 +539,8 @@ A chat or a shell isn't a file: changed all the time, and nothing to save."
 (advice-add 'display-buffer :after #'kdb-messages-buffer-advice)
 
 ;; Frame sizing — large but not fullscreen
-(when (or (display-graphic-p) (daemonp))
-  (add-to-list 'default-frame-alist '(width . 120))
-  (add-to-list 'default-frame-alist '(height . 45)))
+(add-to-list 'default-frame-alist '(width . 120))
+(add-to-list 'default-frame-alist '(height . 45))
 
 ;;; ============================================================
 ;;;                   SESSION MANAGEMENT
@@ -572,13 +559,7 @@ A chat or a shell isn't a file: changed all the time, and nothing to save."
         recentf-auto-cleanup 'never
         recentf-autosave-interval 300
         recentf-exclude '(".gz" ".xz" ".zip" "/elpa/" "/opt/" "/.rustup/" "/ssh:" "/sudo:" "/node_modules/" "/nix/"))
-  (run-with-idle-timer 1 nil #'recentf-mode)
-  :config
-  ;; recentf-autosave-interval is new in Emacs 31; before it, a timer of our
-  ;; own, in a defvar so a reload adds no second one.
-  (when (< emacs-major-version 31)
-    (defvar kdb-recentf-save-timer
-      (run-at-time 300 300 (lambda () (let ((inhibit-message t)) (recentf-save-list)))))))
+  (run-with-idle-timer 1 nil #'recentf-mode))
 
 ;; Save Place ============================================== ;;
 
@@ -615,17 +596,9 @@ A chat or a shell isn't a file: changed all the time, and nothing to save."
               typescript-ts-mode-indent-offset 4
               js-switch-indent-offset 4)
 
-;; Subword Mode ============================================ ;;
-
-(use-package subword-mode
-  :ensure nil
-  :hook (after-init . global-subword-mode))
-
-;; Delete Selection ======================================== ;;
-
-(use-package delsel
-  :ensure nil
-  :hook (after-init . delete-selection-mode))
+(dolist (mode '(global-subword-mode delete-selection-mode which-key-mode editorconfig-mode
+                global-so-long-mode repeat-mode window-divider-mode))
+  (add-hook 'after-init-hook mode))
 
 ;; Time and battery in mode line
 (setq display-time-default-load-average nil)
@@ -751,22 +724,18 @@ For `window-size-change-functions' and `window-buffer-change-functions'."
   (keymap-set neo-term-mode-map "C-y" #'kdb-neo-term-yank)
   (add-hook 'neo-term-mode-hook #'kdb-neo-term--one-cursor))
 
-;; Smooth scrolling (GUI only).  NEO Emacs turns pixel scrolling on itself;
+;; Smooth scrolling.  NEO Emacs turns pixel scrolling on itself;
 ;; momentum and interpolation there made scrolling jump.
-(when (or (display-graphic-p) (daemonp))
-  (setq mouse-wheel-scroll-amount '(1 ((shift) . 5))
-        mouse-wheel-progressive-speed nil
-        scroll-preserve-screen-position t)
-  (unless kdb-neomacs-p
-    (setq pixel-scroll-precision-use-momentum t
-          pixel-scroll-precision-momentum-tick 0.016  ; ~60fps
-          pixel-scroll-precision-momentum-seconds 0.75
-          pixel-scroll-precision-large-scroll-height 40.0
-          pixel-scroll-precision-interpolation-factor 30.0)
-    (add-hook 'after-init-hook #'pixel-scroll-precision-mode)))
-
-;; Repeat mode — after C-x o, press o to keep switching windows, etc.
-(add-hook 'after-init-hook #'repeat-mode)
+(setq mouse-wheel-scroll-amount '(1 ((shift) . 5))
+      mouse-wheel-progressive-speed nil
+      scroll-preserve-screen-position t)
+(unless kdb-neomacs-p
+  (setq pixel-scroll-precision-use-momentum t
+        pixel-scroll-precision-momentum-tick 0.016  ; ~60fps
+        pixel-scroll-precision-momentum-seconds 0.75
+        pixel-scroll-precision-large-scroll-height 40.0
+        pixel-scroll-precision-interpolation-factor 30.0)
+  (add-hook 'after-init-hook #'pixel-scroll-precision-mode))
 
 ;; Inline completion preview (ghost text)
 ;; After a pause, not every key: eglot's completion is a request that
@@ -970,17 +939,16 @@ be found until the first emacsclient frame opens."
                         (if (file-exists-p (locate-user-emacs-file "personal.el"))
                             "OK" "-- (create for API keys, SQL connections)")))
         ;; Check treesit grammars
-        (when (fboundp 'treesit-language-available-p)
-          (let ((grammar-missing
-                 (cl-remove-if
-                  (lambda (l) (treesit-language-available-p l))
-                  '(typescript tsx javascript python json css html yaml
-                    toml bash c cpp rust go zig markdown markdown-inline
-                    dockerfile java))))
-            (insert (format "  Treesit grammars: %s\n"
-                            (if grammar-missing
-                                (format "MISSING %s" grammar-missing)
-                              "OK (all installed)")))))
+        (let ((grammar-missing
+               (cl-remove-if
+                (lambda (l) (treesit-language-available-p l))
+                '(typescript tsx javascript python json css html yaml
+                  toml bash c cpp rust go zig markdown markdown-inline
+                  dockerfile java))))
+          (insert (format "  Treesit grammars: %s\n"
+                          (if grammar-missing
+                              (format "MISSING %s" grammar-missing)
+                            "OK (all installed)"))))
         (insert "\nLegend: OK = found, XX = required missing, -- = optional missing\n")
         (goto-char (point-min))
         (special-mode))
@@ -1051,19 +1019,17 @@ Then the Claude module again: init.el resets `display-buffer-alist', and
                            (window-height . 0.3))))))))
 
 (defun kdb-eat-new ()
-  "Create a new terminal: eat (GUI), term (terminal), or pwsh on Windows.
+  "Create a new terminal: eat, or pwsh on Windows.
 Names buffer after the directory for easier identification."
   (interactive)
   (let ((dir (abbreviate-file-name default-directory)))
-    (cond ((eq system-type 'windows-nt)
-           ;; eat launches everything through /usr/bin/env sh
-           (let ((explicit-shell-file-name (or (executable-find "pwsh")
-                                               (executable-find "powershell")
-                                               "cmd.exe")))
-             (shell (generate-new-buffer-name (format "*shell: %s*" dir)))))
-          ((and (display-graphic-p) (fboundp 'eat))
-           (eat nil (generate-new-buffer-name (format "*eat: %s*" dir))))
-          (t (term (or (getenv "SHELL") "/bin/bash"))))))
+    (if (eq system-type 'windows-nt)
+        ;; eat launches everything through /usr/bin/env sh
+        (let ((explicit-shell-file-name (or (executable-find "pwsh")
+                                            (executable-find "powershell")
+                                            "cmd.exe")))
+          (shell (generate-new-buffer-name (format "*shell: %s*" dir))))
+      (eat nil (generate-new-buffer-name (format "*eat: %s*" dir))))))
 
 (defun kdb-shell--drop-bash-job-warnings (output)
   "OUTPUT without the job-control warnings bash prints on a pipe."
@@ -1108,76 +1074,49 @@ If point is at the end of the line, kill the whole line including the newline."
 
 (defun kdb-setup-keybindings ()
   "Set up all custom keybindings."
-  (let ((map global-map))
-    ;; Remove suspend keys
-    (dolist (key '("C-z" "C-x C-z"))
-      (define-key map (kbd key) nil))
-
-    ;; General keybindings
-    (dolist (binding '(("C-h C-r" . restart-emacs)
-                       ("C-;" . comment-line)
-                       ("C-a" . kdb-move-to-beginning-of-line)
-                       ("C-k" . kdb-kill-line)
-                       ("C-<return>" . electric-newline-and-maybe-indent)
-                       ("M-<return>" . open-line)
-                       ("C-j" . delete-indentation)
-                       ("C-z" . undo)
-                       ("C-c b" . copy-whole-buffer)
-                       ("C-c C-d" . duplicate-dwim)
-                       ("C-x C-r" . recentf)
-                       ("C-x f" . project-find-file)
-                       ("C-c C-r" . replace-regexp)
-                       ("C-\\" . hippie-expand)
-                       ("M-z" . zap-up-to-char)
-                       ("C-M-s" . isearch-forward-symbol-at-point)))
-      (define-key map (kbd (car binding)) (cdr binding)))
-
-    ;; TODO navigation (hl-todo)
-    (dolist (binding '(("C-c h p" . hl-todo-previous)
-                       ("C-c h n" . hl-todo-next)
-                       ("C-c h o" . hl-todo-occur)))
-      (define-key map (kbd (car binding)) (cdr binding)))
-
-    ;; Buffer management
-    (dolist (binding '(("C-x b" . ibuffer)
-                       ("C-c C-p" . previous-buffer)
-                       ("C-c C-n" . next-buffer)
-                       ("C-c C-o" . other-window)
-                       ("C-x C-b" . switch-to-buffer)
-                       ("C-x k" . kill-current-buffer)
-                       ("C-x M-k" . kill-buffer-other-window)
-                       ("<backtab>" . format-current-buffer)))
-      (define-key map (kbd (car binding)) (cdr binding)))
-
-    ;; Window management
-    (dolist (binding '(("C-x w s" . window-swap-states)
-                       ("C-x 4 4" . other-window-prefix)
-                       ("C-x 4 1" . same-window-prefix)))
-      (define-key map (kbd (car binding)) (cdr binding)))
-
-    ;; Terminal management (C-c t)
-    (dolist (binding '(("C-`" . kdb-eshell-toggle)
-                       ("C-~" . kdb-eat-new)
-                       ("C-c t e" . kdb-eshell-new)
-                       ("C-c t t" . kdb-eat-new)
-                       ("C-c t s" . shell)
-                       ("C-c t d" . dired-jump-other-window)))
-      (define-key map (kbd (car binding)) (cdr binding)))
-
-    ;; Help extensions
-    (dolist (binding '(("C-h M-k" . find-function-on-key)))
-      (define-key map (kbd (car binding)) (cdr binding)))
-
-    ;; Configuration shortcuts
-    (dolist (binding '(("C-c e v" . config-visit)
-                       ("C-c e r" . config-reload)
-                       ("C-c e d" . kdb-doctor)))
-      (define-key map (kbd (car binding)) (cdr binding)))
-
-    ;; Toggles (C-c t)
-    (dolist (binding '(("C-c t h" . toggle-theme)
-                       ("C-c t f" . toggle-frame-fullscreen)))
-      (define-key map (kbd (car binding)) (cdr binding)))))
+  (pcase-dolist (`(,key . ,cmd)
+                 '(("C-x C-z" . nil)        ; no suspend
+                   ("C-z" . undo)
+                   ("C-h C-r" . restart-emacs)
+                   ("C-;" . comment-line)
+                   ("C-a" . kdb-move-to-beginning-of-line)
+                   ("C-k" . kdb-kill-line)
+                   ("C-<return>" . electric-newline-and-maybe-indent)
+                   ("M-<return>" . open-line)
+                   ("C-j" . delete-indentation)
+                   ("C-c b" . copy-whole-buffer)
+                   ("C-c C-d" . duplicate-dwim)
+                   ("C-x C-r" . recentf)
+                   ("C-x f" . project-find-file)
+                   ("C-c C-r" . replace-regexp)
+                   ("C-\\" . hippie-expand)
+                   ("M-z" . zap-up-to-char)
+                   ("C-M-s" . isearch-forward-symbol-at-point)
+                   ("C-c h p" . hl-todo-previous)
+                   ("C-c h n" . hl-todo-next)
+                   ("C-c h o" . hl-todo-occur)
+                   ("C-x b" . ibuffer)
+                   ("C-c C-p" . previous-buffer)
+                   ("C-c C-n" . next-buffer)
+                   ("C-c C-o" . other-window)
+                   ("C-x C-b" . switch-to-buffer)
+                   ("C-x k" . kill-current-buffer)
+                   ("C-x M-k" . kill-buffer-other-window)
+                   ("<backtab>" . format-current-buffer)
+                   ("C-x w s" . window-swap-states)
+                   ("C-`" . kdb-eshell-toggle)
+                   ("C-~" . kdb-eat-new)
+                   ("C-c t e" . kdb-eshell-new)
+                   ("C-c t t" . kdb-eat-new)
+                   ("C-c t s" . shell)
+                   ("C-c t d" . dired-jump-other-window)
+                   ("C-h M-k" . find-function-on-key)
+                   ("C-c e v" . config-visit)
+                   ("C-c e r" . config-reload)
+                   ("C-c e d" . kdb-doctor)
+                   ("C-c t h" . toggle-theme)
+                   ("C-c t f" . toggle-frame-fullscreen)))
+    (keymap-set global-map key cmd)))
 
 (add-hook 'after-init-hook #'kdb-setup-keybindings)
 
@@ -1191,15 +1130,6 @@ If point is at the end of the line, kill the whole line including the newline."
 
 (define-key global-map (kbd "C-g") #'kdb-keyboard-quit-dwim)
 
-
-(add-hook 'term-exec-hook
-          (lambda ()
-            (let ((buf (current-buffer)))
-              ;; After term's own sentinel, which this used to replace.
-              (add-function :after (process-sentinel (get-buffer-process buf))
-                            (lambda (_proc event)
-                              (when (string= event "finished\n")
-                                (kill-buffer buf)))))))
 
 ;;; ============================================================
 ;;;                   ESSENTIAL PACKAGES
@@ -1377,30 +1307,13 @@ RET goes to one (M-, comes back); C-c C-o puts those still shown in a
 
 
 
-;; Which Key =============================================== ;;
-
-(use-package which-key
-  :ensure nil
-  :hook (after-init . which-key-mode))
-
-
-;; EditorConfig ============================================ ;;
-
-(use-package editorconfig
-  :ensure nil
-  :hook (after-init . editorconfig-mode))
-
-
 ;; Isearch ================================================= ;;
 
 (use-package isearch
   :ensure nil
   :bind (:map isearch-mode-map
               ("C-g" . isearch-cancel)
-              ("M-/" . isearch-complete)
-              ("M-e" . isearch-edit-string)
-              ("M-s M-<" . isearch-beginning-of-buffer)
-              ("M-s M->" . isearch-end-of-buffer))
+              ("M-/" . isearch-complete))
   :config
   (setq
    search-whitespace-regexp ".*?"
@@ -1415,9 +1328,6 @@ RET goes to one (M-, comes back); C-c C-o puts those still shown in a
    isearch-repeat-on-direction-change t
    isearch-regexp-lax-whitespace t
    lazy-highlight-initial-delay 0.1)
-
-  ;; Occur integration - show all matches in a buffer
-  (define-key isearch-mode-map (kbd "M-s o") 'isearch-occur)
 
   (defun kdb-isearch-remove-failed-part ()
     "Remove the failing part of the search string."
@@ -1448,7 +1358,6 @@ RET goes to one (M-, comes back); C-c C-o puts those still shown in a
 
 (use-package diff-mode
   :ensure nil
-  :defer t
   :hook ((diff-mode . (lambda ()
                         (setq-local truncate-lines t)
                         (diff-refine-hunk)
@@ -1535,7 +1444,6 @@ RET goes to one (M-, comes back); C-c C-o puts those still shown in a
 
   :bind (:map dired-mode-map
               ("E" . dired-toggle-read-only)
-              ("?" . dired-summary)
               ("C-c C-e" . wdired-change-to-wdired-mode)))
 
 ;; ShellExecute's "open" verb fails ("Unspecified error") for files whose
@@ -1681,7 +1589,6 @@ and refresh it in the background."
 ;; Orderless =============================================== ;;
 
 (use-package orderless
-  :ensure t
   :bind (:map minibuffer-local-completion-map
               ("SPC" . nil)
               ("?" . nil))
@@ -1715,8 +1622,6 @@ and refresh it in the background."
         icomplete-max-delay-chars 0
         icomplete-delay-completions-threshold 0
         icomplete-hide-common-prefix nil
-        icomplete-prospects-height 2
-        icomplete-with-completion-tables t
         icomplete-scroll t))
 
 
@@ -1729,7 +1634,6 @@ and refresh it in the background."
    completions-format 'one-column
    completion-show-help nil
    completion-show-inline-help nil
-   ;; completion-auto-help 'always
    completion-auto-help nil
    completions-detailed t
    completion-ignore-case t
@@ -1788,8 +1692,6 @@ and refresh it in the background."
   (add-to-list 'eglot-server-programs '((csharp-mode csharp-ts-mode) . ("csharp-ls")))
   (add-to-list 'eglot-server-programs '(typescript-ts-mode . ("typescript-language-server" "--stdio")))
   (add-to-list 'eglot-server-programs '(html-ts-mode . ("vscode-html-language-server" "--stdio")))
-  (add-to-list 'eglot-server-programs '(css-ts-mode . ("vscode-css-language-server" "--stdio")))
-  (add-to-list 'eglot-server-programs '(json-ts-mode . ("vscode-json-language-server" "--stdio")))
   (add-to-list 'eglot-server-programs '((c++-ts-mode c-ts-mode)
                                         . ("clangd"
                                            "-j=8"
@@ -1884,18 +1786,11 @@ its untrusted text, so there it only says it's disabling the checker."
                           (delq 'flymake-eldoc-function eldoc-documentation-functions))))))
 
 
-;; Eldoc =================================================== ;;
-
-(use-package eldoc
-  :ensure nil
-  :hook (after-init . global-eldoc-mode))
-
 ;; Exec Path From Shell ==================================== ;;
 
 ;; `when', not :if: :ensure installs the package before :if is checked.
 (when (eq system-type 'darwin)
   (use-package exec-path-from-shell
-    :ensure t
     :init
     ;; A login shell, not an interactive one: .zshrc's prompt and plugins
     ;; would load for nothing.
@@ -1963,22 +1858,16 @@ its untrusted text, so there it only says it's disabling the checker."
             (unless (or (daemonp) (server-running-p))
               (server-start))))
 
-(defun kdb-load-init-vc ()
-  "Load init-vc configuration once."
-  (unless (featurep 'init-vc)
-    (require 'init-vc)))
-
 ;; Only Git: otherwise every file visit probes 8 VC backends (slow on Windows).
 (setq vc-handled-backends '(Git))
 ;; Shortly after startup, so diff-hl and the rest of init-vc are active.
-(run-with-idle-timer 1 nil #'kdb-load-init-vc)
+(run-with-idle-timer 1 nil #'require 'init-vc)
 
 (autoload 'kdb-vc-transient "init-vc" "VC transient menu" t)
 (global-set-key (kbd "C-c g") 'kdb-vc-transient)
 
-(add-hook 'vc-dir-mode-hook #'kdb-load-init-vc)
-(with-eval-after-load 'vc-dir (kdb-load-init-vc))
-(with-eval-after-load 'log-view (kdb-load-init-vc))
+(with-eval-after-load 'vc-dir (require 'init-vc))
+(with-eval-after-load 'log-view (require 'init-vc))
 
 (with-eval-after-load 'org
   (require 'init-org))
@@ -1996,44 +1885,39 @@ its untrusted text, so there it only says it's disabling the checker."
 (global-set-key (kbd "C-c o P") #'kdb/pandoc-convert)
 
 ;; EPA — built-in GPG encryption (symmetric, password-based)
-(setq epa-file-encrypt-to nil              ; Always prompt (symmetric by default)
-      epa-file-select-keys nil             ; Skip public key selection → symmetric
-      epa-file-cache-passphrase-for-symmetric-encryption t
+(setq epa-file-cache-passphrase-for-symmetric-encryption t
       epa-armor t)                         ; ASCII armor for version control
+
+(defun kdb--gpg-replace (file new prompt verb)
+  "After PROMPT, write the buffer to NEW, delete FILE and visit NEW."
+  (when (yes-or-no-p prompt)
+    (let ((content (buffer-string)))
+      (with-temp-file new (insert content))
+      (delete-file file)
+      (kill-buffer)
+      (find-file new)
+      (message "%s to %s" verb (file-name-nondirectory new)))))
 
 (defun kdb-encrypt-file ()
   "Encrypt current file. Saves as .gpg and deletes the original."
   (interactive)
-  (let* ((file (or buffer-file-name (user-error "Buffer has no file")))
-         (gpg-file (concat file ".gpg")))
+  (let ((file (or buffer-file-name (user-error "Buffer has no file"))))
     (when (string-suffix-p ".gpg" file)
       (user-error "File is already encrypted"))
-    (when (yes-or-no-p (format "Encrypt %s and delete unencrypted copy? "
-                               (file-name-nondirectory file)))
-      (let ((content (buffer-string)))
-        (with-temp-file gpg-file
-          (insert content))
-        (delete-file file)
-        (kill-buffer)
-        (find-file gpg-file)
-        (message "Encrypted to %s" (file-name-nondirectory gpg-file))))))
+    (kdb--gpg-replace file (concat file ".gpg")
+                      (format "Encrypt %s and delete unencrypted copy? " (file-name-nondirectory file))
+                      "Encrypted")))
 
 (defun kdb-decrypt-file ()
   "Decrypt current .gpg file. Saves without .gpg and deletes the encrypted copy."
   (interactive)
-  (let* ((file (or buffer-file-name (user-error "Buffer has no file"))))
+  (let ((file (or buffer-file-name (user-error "Buffer has no file"))))
     (unless (string-suffix-p ".gpg" file)
       (user-error "File is not encrypted (.gpg)"))
-    (let ((plain-file (string-remove-suffix ".gpg" file)))
-      (when (yes-or-no-p (format "Decrypt to %s and delete encrypted copy? "
-                                 (file-name-nondirectory plain-file)))
-        (let ((content (buffer-string)))
-          (with-temp-file plain-file
-            (insert content))
-          (delete-file file)
-          (kill-buffer)
-          (find-file plain-file)
-          (message "Decrypted to %s" (file-name-nondirectory plain-file)))))))
+    (let ((plain (string-remove-suffix ".gpg" file)))
+      (kdb--gpg-replace file plain
+                        (format "Decrypt to %s and delete encrypted copy? " (file-name-nondirectory plain))
+                        "Decrypted"))))
 
 (global-set-key (kbd "C-c s e") #'kdb-encrypt-file)
 (global-set-key (kbd "C-c s d") #'kdb-decrypt-file)
@@ -2044,7 +1928,6 @@ its untrusted text, so there it only says it's disabling the checker."
 ;; Marginalia ============================================== ;;
 
 (use-package marginalia
-  :ensure t
   :hook (after-init . marginalia-mode)
   :config
   (setq marginalia-max-relative-age 0
@@ -2054,14 +1937,12 @@ its untrusted text, so there it only says it's disabling the checker."
 ;; HL Todo ================================================= ;;
 
 (use-package hl-todo
-  :ensure t
   :hook (after-init . global-hl-todo-mode))
 
 
 ;; Corfu (Completion) ====================================== ;;
 
 (use-package corfu
-  :ensure t
   :hook (after-init . global-corfu-mode)
   :bind (:map corfu-map ("<tab>" . corfu-complete))
   :config
@@ -2084,7 +1965,6 @@ its untrusted text, so there it only says it's disabling the checker."
   (dolist (func '(cape-dabbrev
                   cape-file
                   cape-keyword
-                  ;; cape-elisp-symbol
                   cape-sgml))
     (add-to-list 'completion-at-point-functions func))
 
@@ -2096,11 +1976,11 @@ its untrusted text, so there it only says it's disabling the checker."
 
 (use-package tempel
   :bind (("C-<tab>" . tempel-complete)
-         ("M-+" . tempel-insert))
-  :config
-  (define-key tempel-map (kbd "M-n") #'tempel-next)
-  (define-key tempel-map (kbd "M-p") #'tempel-previous)
-  (define-key tempel-map (kbd "C-g") #'tempel-abort))
+         ("M-+" . tempel-insert)
+         :map tempel-map
+         ("M-n" . tempel-next)
+         ("M-p" . tempel-previous)
+         ("C-g" . tempel-abort)))
 
 ;; Tempel Collection ======================================= ;;
 
@@ -2136,29 +2016,9 @@ Elsewhere system-wide grammars count too."
     (funcall (get 'treesit-enabled-modes 'custom-set) 'treesit-enabled-modes
              (seq-filter grammar-p (seq-uniq (mapcar #'cdr treesit-major-mode-remap-alist))))))
 
-;; Grammar sources for treesit-install-language-grammar
+;; Built-in ts modes register their own grammar recipes; zig has none.
 (with-eval-after-load 'treesit
-  (dolist (source '((typescript "https://github.com/tree-sitter/tree-sitter-typescript" "master" "typescript/src")
-                    (tsx "https://github.com/tree-sitter/tree-sitter-typescript" "master" "tsx/src")
-                    (javascript "https://github.com/tree-sitter/tree-sitter-javascript")
-                    (c-sharp "https://github.com/tree-sitter/tree-sitter-c-sharp")
-                    (python "https://github.com/tree-sitter/tree-sitter-python")
-                    (json "https://github.com/tree-sitter/tree-sitter-json")
-                    (css "https://github.com/tree-sitter/tree-sitter-css")
-                    (html "https://github.com/tree-sitter/tree-sitter-html")
-                    (yaml "https://github.com/tree-sitter-grammars/tree-sitter-yaml")
-                    (toml "https://github.com/tree-sitter/tree-sitter-toml")
-                    (bash "https://github.com/tree-sitter/tree-sitter-bash")
-                    (c "https://github.com/tree-sitter/tree-sitter-c")
-                    (cpp "https://github.com/tree-sitter/tree-sitter-cpp")
-                    (rust "https://github.com/tree-sitter/tree-sitter-rust")
-                    (go "https://github.com/tree-sitter/tree-sitter-go")
-                    (zig "https://github.com/maxxnino/tree-sitter-zig")
-                    (dockerfile "https://github.com/camdencheek/tree-sitter-dockerfile")
-                    (java "https://github.com/tree-sitter/tree-sitter-java")
-                    (markdown "https://github.com/tree-sitter-grammars/tree-sitter-markdown" "split_parser" "tree-sitter-markdown/src")
-                    (markdown-inline "https://github.com/tree-sitter-grammars/tree-sitter-markdown" "split_parser" "tree-sitter-markdown-inline/src")))
-    (add-to-list 'treesit-language-source-alist source)))
+  (add-to-list 'treesit-language-source-alist '(zig "https://github.com/maxxnino/tree-sitter-zig")))
 
 ;;; ============================================================
 ;;;                  PROGRAMMING LANGUAGES
@@ -2197,13 +2057,6 @@ Elsewhere system-wide grammars count too."
          ("C-S-c C-S-c" . mc/mark-edit-lines)))
 
 
-;; So Long ================================================= ;;
-
-(use-package so-long
-  :ensure nil
-  :hook (after-init . global-so-long-mode))
-
-
 ;; Angular Mode ============================================ ;;
 
 (use-package angular-mode
@@ -2238,7 +2091,6 @@ Elsewhere system-wide grammars count too."
 
 (use-package nxml-mode
   :ensure nil
-  :defer t
   :mode "\\.csproj\\'")
 
 
@@ -2252,7 +2104,6 @@ Elsewhere system-wide grammars count too."
 
 (use-package conf-mode
   :ensure nil
-  :defer t
   :mode "\\.sln\\'")
 
 
@@ -2265,27 +2116,27 @@ Elsewhere system-wide grammars count too."
                   default-directory)))
     (car (directory-files root t "\\.\\(sln\\|csproj\\|fsproj\\)$"))))
 
+(defun kdb-dotnet--compile (cmd &optional flag)
+  "Compile `dotnet CMD' on the nearest project, given after FLAG."
+  (let ((proj (kdb-dotnet--find-project)))
+    (compile (string-join (append (list "dotnet" cmd)
+                                  (and proj (delq nil (list flag (shell-quote-argument proj)))))
+                          " "))))
+
 (defun kdb-dotnet-run ()
   "Run the current .NET project."
   (interactive)
-  (let ((proj (kdb-dotnet--find-project)))
-    (compile (if proj
-                 (format "dotnet run --project %s" (shell-quote-argument proj))
-               "dotnet run"))))
+  (kdb-dotnet--compile "run" "--project"))
 
 (defun kdb-dotnet-build ()
   "Build the current .NET project."
   (interactive)
-  (let ((proj (kdb-dotnet--find-project)))
-    (compile (format "dotnet build -v n %s"
-                     (if proj (shell-quote-argument proj) "")))))
+  (kdb-dotnet--compile "build -v n"))
 
 (defun kdb-dotnet-test ()
   "Run tests for the current .NET project."
   (interactive)
-  (let ((proj (kdb-dotnet--find-project)))
-    (compile (format "dotnet test %s"
-                     (if proj (shell-quote-argument proj) "")))))
+  (kdb-dotnet--compile "test"))
 
 (defun kdb-dotnet-command ()
   "Run a dotnet CLI command."
@@ -2324,7 +2175,6 @@ again when eat's source changes; kept out of eat's own checkout."
 
 (use-package eat
   :vc (:url "https://codeberg.org/akib/emacs-eat" :rev :newest)
-  :ensure t
   :commands eat
   ;; Terminal rows are sized ignoring `line-spacing'; extra spacing overflows the window.
   :hook (eat-mode . (lambda () (setq-local line-spacing nil)))
@@ -2343,12 +2193,9 @@ again when eat's source changes; kept out of eat's own checkout."
         eat-enable-shell-command-history t)
 
   (setq eat-term-name "xterm-256color")
-
-  (add-hook 'eat-mode-hook
-            (lambda ()
-              (define-key eat-semi-char-mode-map (kbd "C-c C-c") 'eat-self-input)
-              (define-key eat-semi-char-mode-map (kbd "C-c C-e") 'eat-emacs-mode)
-              (define-key eat-semi-char-mode-map (kbd "C-c C-j") 'eat-char-mode))))
+  (keymap-set eat-semi-char-mode-map "C-c C-c" #'eat-self-input)
+  (keymap-set eat-semi-char-mode-map "C-c C-e" #'eat-emacs-mode)
+  (keymap-set eat-semi-char-mode-map "C-c C-j" #'eat-char-mode))
 
 
 ;; Tab Bar (Workspaces) ==================================== ;;
