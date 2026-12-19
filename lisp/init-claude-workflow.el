@@ -51,7 +51,6 @@
 (defvar kdb-claude--permissions nil
   "Pending permission requests, oldest first, as (ID BUFFER PERMISSION).")
 
-;;;###autoload
 (defun kdb-claude--capture-permission (permission)
   "Remember PERMISSION so it can be answered from anywhere.
 Return nil so agent-shell still shows its inline card."
@@ -71,7 +70,6 @@ A request the agent cancels sends no response event, so it'd stay queued."
   (seq-some (lambda (tc) (equal (map-elt (cdr tc) :permission-request-id) id))
             (map-elt (buffer-local-value 'agent-shell--state buf) :tool-calls)))
 
-;;;###autoload
 (defun kdb-claude--track-permissions ()
   "Queue this shell's permission requests for `kdb-claude-answer'."
   (let ((buf (current-buffer)))
@@ -96,7 +94,6 @@ A request the agent cancels sends no response event, so it'd stay queued."
 
 (defconst kdb-claude--permission-panel "*Claude permission*")
 
-;;;###autoload
 (defun kdb-claude-answer ()
   "Answer the oldest permission request from any session, without leaving
 the current buffer, then the next one.  Each is shown in a panel: the
@@ -156,7 +153,6 @@ pending, jump to the next session waiting on you."
                                   (map-elt call :title)
                                   "use a tool")))))
 
-;;;###autoload
 (defun kdb-claude--permission-message (message buffer text)
   "Around agent-shell-attention's notice: a permission request in plain words.
 Instead of its raw \"Permission: <command>\", say which session asks for
@@ -175,7 +171,6 @@ what, and how to answer; not over a prompt you're answering."
         (agent-shell-attention--maybe-notify buffer session asks))
     (funcall message buffer text)))
 
-;;;###autoload
 (defun kdb-claude--permission-title (title-fn &rest args)
   "Around agent-shell's permission card title: what it's for, then the command."
   (let ((title (apply title-fn args))
@@ -206,9 +201,7 @@ what, and how to answer; not over a prompt you're answering."
      (propertize project 'face 'bold)
      (if (equal session project) "" (concat (propertize "  ·  " 'face 'shadow) session))
      "\n\n"
-     (propertize (or (map-elt call :description) (map-elt input 'description)
-                     (map-elt call :title) "Use a tool")
-                 'face 'font-lock-keyword-face)
+     (propertize (kdb-claude--permission-gist call) 'face 'font-lock-keyword-face)
      "\n"
      (cond (command (concat "\n" (propertize "$ " 'face 'shadow)
                             (propertize command 'face 'font-lock-string-face) "\n"))
@@ -242,7 +235,6 @@ what, and how to answer; not over a prompt you're answering."
   "Non-nil when some Emacs frame has focus."
   (seq-some #'frame-focus-state (frame-list)))
 
-;;;###autoload
 (defun kdb-claude--notify (_buffer title body)
   "Show TITLE/BODY as a desktop notification, only when Emacs isn't focused."
   (unless (kdb-claude--emacs-focused-p)
@@ -307,22 +299,23 @@ project would put a session outside any project in whatever tab you're in."
 Nil when the tab was named otherwise (a PR review's, say).")
 (put 'kdb-claude--tab-auto 'permanent-local t)
 
-;;;###autoload
-(defun kdb-claude--display-in-own-tab (buffer _alist)
+(defun kdb-claude--display-in-own-tab (buffer _alist &optional name)
   "Show Claude session BUFFER in a tab of its own, named after it.
 A tab already showing it is gone to instead.  The tab is first named
-after the session's folder, then after its title once it has one.
+after the session's folder, then after its title once it has one;
+given NAME, that for good.
 Returns the window, for `agent-shell-display-action'."
   (when (bound-and-true-p tab-bar-mode)
     (if-let* ((shown (tab-bar-get-buffer-tab buffer)))
         (progn (tab-bar-select-tab (1+ (alist-get 'index shown)))
                (get-buffer-window buffer))
-      (let ((name (file-name-nondirectory
-                   (directory-file-name
-                    (kdb-claude--project-dir (buffer-local-value 'default-directory buffer))))))
+      (let ((auto (not name))
+            (name (or name (file-name-nondirectory
+                            (directory-file-name
+                             (kdb-claude--project-dir (buffer-local-value 'default-directory buffer)))))))
         (tab-bar-new-tab)
         (tab-bar-rename-tab name)
-        (with-current-buffer buffer (setq kdb-claude--tab-auto name))
+        (when auto (with-current-buffer buffer (setq kdb-claude--tab-auto name)))
         (delete-other-windows)
         (switch-to-buffer buffer nil t)
         (selected-window)))))
@@ -342,7 +335,6 @@ Returns the window, for `agent-shell-display-action'."
 (defvar kdb-claude--restarting nil
   "The session buffer `agent-shell-restart' is replacing, while it does.")
 
-;;;###autoload
 (defun kdb-claude--close-session-window ()
   "When a session is killed, close its tab, or its window if it shares one.
 What it opened (`kdb-claude-show', `kdb-claude-run') is closed too.
@@ -395,7 +387,6 @@ QUIETLY `background': shown in its project tab, focus stays here;
                                                      :no-focus t))))))
     buf))
 
-;;;###autoload
 (defun kdb-claude-new ()
   "Start a new Claude session in this project, on a branch you pick.
 A branch gets its own worktree, so sessions on different things don't
@@ -409,7 +400,6 @@ point are carried over."
        (kdb-claude--project-dir default-directory)
      (file-name-as-directory (expand-file-name (read-directory-name "Start Claude in: " nil nil t))))))
 
-;;;###autoload
 (defun kdb-claude-new-in-folder (dir)
   "Start a new Claude session in folder DIR, project or not.
 Asked with Emacs's usual folder prompt, from the current folder; in a
@@ -418,7 +408,6 @@ Dired files or org entry at point are carried over."
   (interactive (list (read-directory-name "Start Claude in: " nil nil t)))
   (kdb-claude--start-on-branch (file-name-as-directory (expand-file-name dir))))
 
-;;;###autoload
 (defun kdb-claude-scratch ()
   "Start a throwaway session for a one-off question, outside any project.
 It runs in a scratch folder under the temp directory, gets its own tab,
@@ -429,7 +418,6 @@ entry at point are carried over, as with `kdb-claude-new'."
     (make-directory dir t)
     (kdb-claude--new-in dir)))
 
-;;;###autoload
 (defun kdb-claude-queue-edit ()
   "Change a message waiting in this project's session queue, in place.
 Emptied, it is taken out of the queue."
@@ -449,11 +437,8 @@ Emptied, it is taken out of the queue."
                      pending))
            (i (cdr (assoc (completing-read
                            "Edit queued: "
-                           (lambda (s p a)
-                             (if (eq a 'metadata)
-                                 '(metadata (display-sort-function . identity)
-                                            (cycle-sort-function . identity))
-                               (complete-with-action a choices s p)))
+                           (completion-table-with-metadata
+                            choices '((display-sort-function . identity) (cycle-sort-function . identity)))
                            nil t)
                           choices)))
            (text (string-trim (agent-shell--prompt-queue-read :initial (nth i pending))))
@@ -467,7 +452,6 @@ Emptied, it is taken out of the queue."
                   (append (seq-take now i) (list text) (seq-drop now (1+ i)))))
       (message (if (string-empty-p text) "Removed from the queue" "Queued message changed")))))
 
-;;;###autoload
 (defun kdb-claude-send ()
   "Send the region, Dired files, org entry at point, or else this file, to a
 session you pick.  Or hand it off to a new session, in this project or
@@ -488,10 +472,9 @@ another."
                            (remq (current-buffer) (agent-shell-buffers))))
          (pick (completing-read
                 "Send to: "
-                (lambda (s p a)
-                  (if (eq a 'metadata)
-                      '(metadata (display-sort-function . identity) (cycle-sort-function . identity))
-                    (complete-with-action a (append (mapcar #'car sessions) (list new-here new-other)) s p)))
+                (completion-table-with-metadata
+                 (append (mapcar #'car sessions) (list new-here new-other))
+                 '((display-sort-function . identity) (cycle-sort-function . identity)))
                 nil t)))
     (cond ((equal pick new-here) (kdb-claude--start-on-branch here))
           ((equal pick new-other) (kdb-claude--start-on-branch (kdb-claude-read-directory "Project: ")))
@@ -502,7 +485,6 @@ another."
                (when text
                  (agent-shell--insert-to-shell-buffer :text text :shell-buffer buf)))))))
 
-;;;###autoload
 (defun kdb-claude-review ()
   "Have Claude review this repo's uncommitted changes (agent-review).
 In the results, mark findings with m and send them to a session with S."
@@ -516,14 +498,6 @@ In the results, mark findings with m and send them to a session with S."
 
 (defvar agent-shell-display-action)
 
-(defvar kdb-claude-review-skill "code-review"
-  "The skill a PR review runs, as /NAME, in the PR's worktree.")
-
-(defvar kdb-claude-review-repos nil
-  "Alist of GitHub repo name -> local checkout, for PR reviews.
-Only needed when the checkout's folder isn't named like the repo; those
-are found among known projects.  Set it in personal.el.")
-
 (defun kdb-claude--pr-url-parts (url)
   "(REPO NUMBER) of GitHub pull request URL, NUMBER nil if not a PR."
   (when (string-match "\\`https?://[^/]+/[^/]+/\\([^/#?]+\\)\\(?:/pull/\\([0-9]+\\)\\)?" url)
@@ -535,17 +509,12 @@ In the background, so a slow fetch doesn't freeze Emacs.  A failing step
 stops there and shows its output."
   (if (null steps)
       (funcall done)
-    (let ((default-directory dir)
-          (out (get-buffer-create " *kdb-claude-steps*")))
-      (with-current-buffer out (erase-buffer))
-      (make-process
-       :name "kdb-claude-step" :buffer out :command (car steps) :noquery t
-       :sentinel (lambda (proc _)
-                   (unless (process-live-p proc)
-                     (if (zerop (process-exit-status proc))
-                         (kdb-claude--run-steps dir (cdr steps) done)
-                       (message "%s failed: %s" (string-join (car steps) " ")
-                                (with-current-buffer out (string-trim (buffer-string)))))))))))
+    (kdb-claude--async
+     dir (car steps)
+     (lambda (out status err)
+       (if (zerop status)
+           (kdb-claude--run-steps dir (cdr steps) done)
+         (message "%s failed: %s" (string-join (car steps) " ") (string-trim (concat out err))))))))
 
 (defun kdb-claude--pr-worktree (checkout repo number done)
   "Make worktree REPO-review-NUMBER beside CHECKOUT on the PR's branch.
@@ -565,17 +534,15 @@ An existing one is checked out again, for the PR's latest commits."
                               (lambda () (funcall done dir)))))))
 
 (defun kdb-claude--repo-checkout (repo)
-  "Local checkout of GitHub REPO: configured, a known project, or asked."
-  (or (cdr (assoc repo kdb-claude-review-repos))
-      (seq-find (lambda (dir) (equal (file-name-nondirectory (directory-file-name dir)) repo))
+  "Local checkout of GitHub REPO: a known project, or asked."
+  (or (seq-find (lambda (dir) (equal (file-name-nondirectory (directory-file-name dir)) repo))
                 (and (fboundp 'project-known-project-roots) (project-known-project-roots)))
       (kdb-claude-read-directory (format "Checkout of %s: " repo))))
 
-;;;###autoload
 (defun kdb-claude-review-pr (url)
-  "Review the GitHub pull request at URL with `kdb-claude-review-skill'.
+  "Review the GitHub pull request at URL with /code-review.
 Its branch is checked out in a worktree, REPO-review-N beside the repo's
-checkout, and a session there runs /SKILL, in its own tab named after
+checkout, and a session there runs the skill, in its own tab named after
 the PR.  Reviewing the same PR again goes back to that tab.
 Interactively, a PR URL just copied is the default."
   (interactive
@@ -595,14 +562,9 @@ Interactively, a PR URL just copied is the default."
        (lambda (dir)
          (let ((agent-shell-display-action
                 (if (bound-and-true-p tab-bar-mode)
-                    `((,(lambda (buf _)
-                          (tab-bar-new-tab)
-                          (tab-bar-rename-tab tab)
-                          (delete-other-windows)
-                          (switch-to-buffer buf nil t)
-                          (selected-window))))
+                    `((,(lambda (buf alist) (kdb-claude--display-in-own-tab buf alist tab))))
                   agent-shell-display-action)))
-           (kdb-claude--start-with dir (concat "/" kdb-claude-review-skill))))))))
+           (kdb-claude--start-with dir "/code-review")))))))
 
 ;;; ============================================================
 ;;; Worktrees
@@ -613,19 +575,23 @@ Interactively, a PR URL just copied is the default."
   (let ((default-directory dir))
     (ignore-errors (apply #'process-lines "git" args))))
 
-(defun kdb-claude--branch-worktree (project branch)
-  "Return the directory where BRANCH of PROJECT is checked out, or nil."
-  (let (dir found)
-    (dolist (line (kdb-claude--git-lines project "worktree" "list" "--porcelain"))
-      (cond ((string-prefix-p "worktree " line) (setq dir (substring line 9)))
-            ((equal line (concat "branch refs/heads/" branch)) (setq found dir))))
-    (and found (file-name-as-directory found))))
+(defun kdb-claude--branch-p (dir branch)
+  "Non-nil if DIR's repo has a local BRANCH."
+  (kdb-claude--git-lines dir "rev-parse" "--verify" "--quiet" (concat "refs/heads/" branch)))
+
+(defun kdb-claude--worktree-branches (dir)
+  "(BRANCH . DIRECTORY) of each worktree of DIR's repo that is on a branch."
+  (let (wt found)
+    (dolist (line (kdb-claude--git-lines dir "worktree" "list" "--porcelain") (nreverse found))
+      (cond ((string-prefix-p "worktree " line) (setq wt (substring line 9)))
+            ((string-prefix-p "branch refs/heads/" line)
+             (push (cons (substring line 18) (file-name-as-directory wt)) found))))))
 
 (defun kdb-claude--worktree (project branch &optional base)
   "Return a worktree of PROJECT on BRANCH, creating it beside PROJECT.
 A BRANCH that doesn't exist yet is created from BASE, else PROJECT's HEAD.
 The main checkout is never switched, so parallel sessions stay put."
-  (or (kdb-claude--branch-worktree project branch)
+  (or (cdr (assoc branch (kdb-claude--worktree-branches project)))
       (let ((dir (expand-file-name
                   (format "%s-%s"
                           (file-name-nondirectory (directory-file-name project))
@@ -635,8 +601,7 @@ The main checkout is never switched, so parallel sessions stay put."
           (user-error "%s exists but is not a worktree of %s" dir branch))
         (let ((default-directory project))
           (unless (zerop (apply #'call-process "git" nil nil nil "worktree" "add"
-                                (if (kdb-claude--git-lines project "rev-parse" "--verify" "--quiet"
-                                                           (concat "refs/heads/" branch))
+                                (if (kdb-claude--branch-p project branch)
                                     (list dir branch)
                                   (append (list "-b" branch dir) (and base (list base))))))
             (user-error "git worktree add failed for %s" branch)))
@@ -656,26 +621,19 @@ Origin's default branch, fetched first, in the background; if the fetch
 fails, the local default branch; without an origin, MAIN's HEAD."
   (let* ((remote (car (kdb-claude--git-lines main "symbolic-ref" "--short" "refs/remotes/origin/HEAD")))
          (name (if remote (string-remove-prefix "origin/" remote)
-                 (seq-find (lambda (b) (kdb-claude--git-lines main "rev-parse" "--verify" "--quiet"
-                                                               (concat "refs/heads/" b)))
-                           '("main" "master"))))
-         (local (and name (kdb-claude--git-lines main "rev-parse" "--verify" "--quiet"
-                                                  (concat "refs/heads/" name))
-                     name)))
+                 (seq-find (lambda (b) (kdb-claude--branch-p main b)) '("main" "master"))))
+         (local (and name (kdb-claude--branch-p main name) name)))
     (if (not remote)
         (funcall callback local)
       (message "Fetching origin/%s…" name)
-      (let ((default-directory main))
-        (make-process
-         :name "claude-fetch" :buffer nil :noquery t
-         :command (list "git" "fetch" "--quiet" "origin" name)
-         :sentinel (lambda (proc _)
-                     (unless (process-live-p proc)
-                       (if (zerop (process-exit-status proc))
-                           (funcall callback remote)
-                         (message "Couldn't fetch origin; starting from %s as it is here"
-                                  (or local "the current checkout"))
-                         (funcall callback local)))))))))
+      (kdb-claude--async
+       main (list "git" "fetch" "--quiet" "origin" name)
+       (lambda (_ status _)
+         (if (zerop status)
+             (funcall callback remote)
+           (message "Couldn't fetch origin; starting from %s as it is here"
+                    (or local "the current checkout"))
+           (funcall callback local)))))))
 
 (defun kdb-claude--pick-branch (dir callback)
   "Ask which branch a session in DIR's repo works on; call CALLBACK with where.
@@ -689,20 +647,17 @@ the main checkout.  Outside git, DIR, without asking."
                                                    (string-suffix-p "/HEAD" r)
                                                    (member (string-remove-prefix "origin/" r) locals)))
                                   (kdb-claude--git-lines dir "branch" "-r" "--format=%(refname:short)")))
-             (worktrees (seq-keep (lambda (line) (and (string-prefix-p "branch refs/heads/" line)
-                                                      (substring line 18)))
-                                  (kdb-claude--git-lines dir "worktree" "list" "--porcelain")))
+             (worktrees (mapcar #'car (kdb-claude--worktree-branches dir)))
              (here "(current checkout)")
              (choices (append (list here) locals remotes))
              (b (completing-read
                  "Branch (new name = new worktree; M-j for exactly what you typed): "
-                 (lambda (str pred action)
-                   (if (eq action 'metadata)
-                       `(metadata (display-sort-function . identity) (cycle-sort-function . identity)
-                                  (annotation-function
-                                   . ,(lambda (c) (cond ((member c worktrees) "  worktree")
-                                                        ((member c remotes) "  on origin")))))
-                     (complete-with-action action choices str pred))))))
+                 (completion-table-with-metadata
+                  choices
+                  `((display-sort-function . identity) (cycle-sort-function . identity)
+                    (annotation-function
+                     . ,(lambda (c) (cond ((member c worktrees) "  worktree")
+                                          ((member c remotes) "  on origin")))))))))
         (cond ((or (string-empty-p b) (equal b here)) (funcall callback dir))
               ((member b locals) (funcall callback (kdb-claude--worktree main b)))
               ((member b remotes)
@@ -725,7 +680,6 @@ waits for a fetch, and you may have moved on by then."
              (when text
                (agent-shell--insert-to-shell-buffer :text text :shell-buffer buf)))))))
 
-;;;###autoload
 (defun kdb-claude--header-symbol-fonts (model)
   "Give agent-shell's graphical header MODEL fallback fonts for symbols.
 The header is an SVG image drawn by librsvg, which ignores Emacs's
@@ -802,7 +756,6 @@ reply, which outranks working."
   "Tab mark: a session there is still working."
   :group 'tab-bar)
 
-;;;###autoload
 (defun kdb-claude--tab-name-waiting (name tab i)
   "NAME marked when TAB, number I, has a session waiting for you or working.
 ● in the warning color: it needs your input (a permission request).
@@ -830,7 +783,6 @@ highlighted with the tab it belongs to.  For
   "What session BUF is at: `input', `done', `busy', or nil (ready)."
   (cdr (assq buf kdb-claude--waiting-drawn)))
 
-;;;###autoload
 (defun kdb-claude--mode-line-state ()
   "This session's state, for its mode line: what it's at, in words."
   (when (derived-mode-p 'agent-shell-mode)
@@ -840,14 +792,12 @@ highlighted with the tab it belongs to.  For
       ('busy (propertize "◌ working" 'face 'kdb-claude-tab-busy))
       (_ (propertize "ready" 'face 'shadow)))))
 
-;;;###autoload
 (defun kdb-claude--session-mode-line ()
   "A session's mode line: its state instead of a mode name and line number.
 It isn't a file, so no modified mark either (see `mode-line-format')."
   (setq-local mode-line-position nil
               mode-line-modes nil))
 
-;;;###autoload
 (defun kdb-claude--redraw-tabs (&rest _)
   "Redraw the tab bar when which sessions wait for you, or on what, changed.
 It can change with the count unchanged.  Runs every second, so it
@@ -859,7 +809,6 @@ redraws only on a change."
       (setq kdb-claude--waiting-drawn waiting)
       (force-mode-line-update t))))
 
-;;;###autoload
 (defun kdb-claude--tab-save (buf)
   "Session record for Claude shell BUF, for tabspaces to restore, or nil."
   (with-current-buffer buf
@@ -867,7 +816,6 @@ redraws only on a change."
                 (id (agent-shell-session-id :shell-buffer buf)))
       (list :kind 'claude :dir default-directory :name (buffer-name) :session id))))
 
-;;;###autoload
 (defun kdb-claude--tab-restore (record)
   "Resume the Claude session in RECORD, as `kdb-claude--tab-save' made it."
   (let ((dir (plist-get record :dir)))
@@ -877,14 +825,6 @@ redraws only on a change."
 ;;; ============================================================
 ;;; Artifacts: files Claude writes
 ;;; ============================================================
-
-(defvar kdb-claude-artifact-auto-show nil
-  "Non-nil to show documents Claude writes in the artifact pane as they land.
-Off: they're links in the chat instead, opening in that pane when clicked.")
-
-(defvar kdb-claude-artifact-extensions
-  '("md" "markdown" "org" "txt" "csv" "svg" "png" "jpg" "jpeg" "gif" "pdf")
-  "Extensions of files shown when Claude writes them; code is only listed.")
 
 (defvar-local kdb-claude--artifacts nil
   "Files this session wrote, newest first.")
@@ -903,12 +843,12 @@ Off: they're links in the chat instead, opening in that pane when clicked.")
                           (map-elt (car (append (map-elt tool-call :locations) nil)) 'path))))
       (expand-file-name file))))
 
-(defun kdb-claude--show-artifact (file &optional select near)
-  "Show FILE in the artifact pane beside window NEAR; with SELECT, go there.
+(defun kdb-claude--show-artifact (file &optional select)
+  "Show FILE in the artifact pane beside this window; with SELECT, go there.
 The pane is reused only while it still shows the last document, so a
 window you have since used for something else is left alone."
   (let* ((buf (find-file-noselect file t))
-         (near (or near (selected-window)))
+         (near (selected-window))
          (pane (car kdb-claude--artifact-pane)))
     (with-current-buffer buf
       (unless (or (buffer-modified-p) (verify-visited-file-modtime))
@@ -929,7 +869,6 @@ window you have since used for something else is left alone."
       (when (and select win) (select-window win))
       win)))
 
-;;;###autoload
 (defun kdb-claude--display-in-pane (buffer _alist)
   "Show BUFFER, a file a chat link opened, in the artifact pane beside the chat.
 A `display-buffer' action, for `agent-shell-file-display-action'."
@@ -1022,30 +961,12 @@ aren't committed."
                   (file-remote-p root)
                   (when-let* ((known (gethash root kdb-claude--project-files)))
                     (< (float-time (time-subtract nil (car known))) 60)))
-        (let* ((out (generate-new-buffer " *claude project files*"))
-               (default-directory root)
-               ;; git's warnings, thrown away: in OUT they'd read as a file name.
-               (err (make-pipe-process :name "claude-project-files stderr" :noquery t
-                                       :filter #'ignore :sentinel #'ignore)))
-          (condition-case nil
-              (puthash root
-                       (make-process
-                        :name "claude-project-files" :buffer out :stderr err :noquery t
-                        :coding 'utf-8-unix
-                        :command '("git" "ls-files" "-z" "--cached" "--others" "--exclude-standard")
-                        :sentinel
-                        (lambda (proc _)
-                          (unless (process-live-p proc)
-                            (delete-process err)
-                            (kdb-claude--project-files-read
-                             root (and (zerop (process-exit-status proc))
-                                       (with-current-buffer out (buffer-string))))
-                            (kill-buffer out))))
-                       kdb-claude--project-files-reading)
-            ;; No git on PATH.
-            (error (delete-process err)
-                   (kill-buffer out)
-                   (kdb-claude--project-files-read root nil))))))))
+        (puthash root
+                 (kdb-claude--async
+                  root '("git" "ls-files" "-z" "--cached" "--others" "--exclude-standard")
+                  (lambda (out status _)
+                    (kdb-claude--project-files-read root (and (zerop status) out))))
+                 kdb-claude--project-files-reading)))))
 
 (defun kdb-claude--session-project-files ()
   "The session project's file index as last listed; never waits for git.
@@ -1092,28 +1013,20 @@ touched last, else none.  TOUCHED and PROJECT (an index, see
 (defvar kdb-claude--dir-roots (make-hash-table :test #'equal)
   "Folder -> its git root, or nil: they don't move.")
 
-(defvar kdb-claude--worktrees (make-hash-table :test #'equal)
+(defvar kdb-claude--repo-worktrees (make-hash-table :test #'equal)
   "Git root -> (TIME . the roots of its repository's worktrees).")
 
 (defun kdb-claude--worktrees-of (root)
   "ROOT's repository's worktrees, the main one first; read from .git.
 No git process: drawing a reply must never wait.  Kept for 5 minutes."
-  (let ((known (gethash root kdb-claude--worktrees)))
+  (let ((known (gethash root kdb-claude--repo-worktrees)))
     (if (and known (< (float-time (time-subtract nil (car known))) 300))
         (cdr known)
       (let* ((dotgit (expand-file-name ".git" root))
-             ;; A worktree's .git is a file: "gitdir: MAIN/.git/worktrees/NAME".
              (common (if (file-directory-p dotgit)
                          (file-name-as-directory dotgit)
-                       (when-let* ((line (ignore-errors
-                                           (with-temp-buffer
-                                             (insert-file-contents dotgit nil 0 1000)
-                                             (buffer-string))))
-                                   ((string-match "\\`gitdir: *\\(.+?\\)[ \t\r\n]*\\'" line)))
-                         (file-name-directory
-                          (directory-file-name
-                           (file-name-directory
-                            (directory-file-name (expand-file-name (match-string 1 line) root))))))))
+                       (when-let* ((main (kdb-claude--worktree-main root)))
+                         (expand-file-name ".git/" main))))
              (roots (when common
                       (cons (file-name-directory (directory-file-name common))
                             (seq-keep
@@ -1127,7 +1040,7 @@ No git process: drawing a reply must never wait.  Kept for 5 minutes."
                                  (file-name-directory (expand-file-name g))))
                              (ignore-errors
                                (directory-files (expand-file-name "worktrees" common) t "\\`[^.]")))))))
-        (puthash root (cons (current-time) roots) kdb-claude--worktrees)
+        (puthash root (cons (current-time) roots) kdb-claude--repo-worktrees)
         roots))))
 
 (defvar-local kdb-claude--related-roots nil
@@ -1281,7 +1194,6 @@ answers for the turn.  Unless COMPLETE, a hash ending the text waits."
                                 (and (string-match-p "\\`[0-9a-f]+\\'" line) hash))
                               hashes (split-string (buffer-string) "\n")))))))
 
-;;;###autoload
 (defun kdb-claude-show-commit (url &rest _)
   "Open a commit link, commit:ROOT#HASH: its message, files and diff.
 The view a vc log shows on RET, with N and P for the next and previous."
@@ -1294,7 +1206,6 @@ The view a vc log shows on RET, with N and P for the next and previous."
     (require 'log-view)
     (kdb-vc-commit-show-diff-in-buffer hash)))
 
-;;;###autoload
 (defun kdb-claude--open-relative-link (url)
   "Open URL when it is a file path with no scheme, maybe %-encoded; else nil.
 A markdown link such as [plan](notes/My%20Plan.md) went to `browse-url',
@@ -1314,7 +1225,6 @@ the files it touched and its project.  Before `agent-shell-markdown--open-link'.
           (agent-shell-markdown--open-local-link (concat file line))
         (user-error "No file %s here" name)))))
 
-;;;###autoload
 (defun kdb-claude-copy-link (&optional pos)
   "Copy the address of the link at POS (point): a URL, or a file's path."
   (interactive)
@@ -1325,7 +1235,6 @@ the files it touched and its project.  Before `agent-shell-markdown--open-link'.
     (kill-new url)
     (message "Copied %s" url)))
 
-;;;###autoload
 (defun kdb-claude-link-jump (&optional copy)
   "Put a letter on each link in view; type one to open it.
 With prefix arg COPY, copy its address instead (as w on a link does)."
@@ -1356,7 +1265,6 @@ With prefix arg COPY, copy its address instead (as w on a link does)."
               (agent-shell-markdown-open-link-at-point))))
       (mapc #'delete-overlay overlays))))
 
-;;;###autoload
 (defun kdb-claude--link-copy-key (&rest args)
   "After agent-shell makes a link: w on it copies its address."
   (when-let* ((start (plist-get args :start))
@@ -1364,7 +1272,6 @@ With prefix arg COPY, copy its address instead (as w on a link does)."
               ((keymapp map)))
     (define-key map "w" #'kdb-claude-copy-link)))
 
-;;;###autoload
 (defun kdb-claude--link-hint (hint-fn &rest args)
   "Around agent-shell's hints: a link's says w copies it too."
   (let ((hint (apply hint-fn args)))
@@ -1372,7 +1279,6 @@ With prefix arg COPY, copy its address instead (as w on a link does)."
         (concat hint "  (w copies it)")
       hint)))
 
-;;;###autoload
 (defun kdb-claude--link-context-menu (menu click)
   "Right-click on a link: \"Copy link address\" in MENU."
   (when-let* ((pos (posn-point (event-start click)))
@@ -1382,7 +1288,7 @@ With prefix arg COPY, copy its address instead (as w on a link does)."
   menu)
 
 (defun kdb-claude--note-artifact (buf id tool-call)
-  "Record the file tool call ID wrote in session BUF, showing it if a document.
+  "Record the file tool call ID wrote in session BUF.
 Only Write calls, which create files; Edit ones change files already there.
 Files under a _temp/ folder are working files (the review skill writes
 many) and are left alone."
@@ -1395,21 +1301,8 @@ many) and are left alone."
         (when-let* (((map-contains-key (map-elt tool-call :raw-input) 'content))
                     (file (kdb-claude--tool-call-file tool-call))
                     ((not (string-match-p "/_temp/" file))))
-          (setq kdb-claude--artifacts (cons file (delete file kdb-claude--artifacts)))
-          (when (and kdb-claude-artifact-auto-show
-                     (member (downcase (or (file-name-extension file) ""))
-                             kdb-claude-artifact-extensions)
-                     (file-exists-p file))
-            ;; Only beside a session you're looking at: a session in
-            ;; another tab mustn't open panes over your work.
-            (if-let* ((win (get-buffer-window buf)))
-                (kdb-claude--show-artifact file nil win)
-              ;; Not over a prompt you're answering.
-              (unless (active-minibuffer-window)
-                (message "%s created %s (C-c l a to open)"
-                         (buffer-name buf) (file-name-nondirectory file))))))))))
+          (setq kdb-claude--artifacts (cons file (delete file kdb-claude--artifacts))))))))
 
-;;;###autoload
 (defun kdb-claude--track-emacs-session ()
   "Remember this shell's session as an Emacs one, for the history's Source.
 And name it after its title once it has one, to tell it from others."
@@ -1510,7 +1403,6 @@ this adds why it died and how to resume to agent-shell's request error."
 
 (declare-function acp-shutdown "acp")
 
-;;;###autoload
 (defun kdb-claude-reap-agents ()
   "Stop agent processes no session owns any more; return how many.
 Each holds 300-450 MB.  An agent is orphaned when its session buffer is
@@ -1545,7 +1437,7 @@ buffer each was started from is logged, to find what leaves them."
       (message "Stopped %d orphaned agent(s)" reaped))
     reaped))
 
-(defvar kdb-claude-stall-minutes 15
+(defconst kdb-claude-stall-minutes 15
   "Minutes without a word from a working agent before its session says so.
 Claude's tool commands time out within 10, so longer is a hang.")
 
@@ -1555,7 +1447,6 @@ Claude's tool commands time out within 10, so longer is a hang.")
 (declare-function agent-shell-last-activity-time "agent-shell")
 (declare-function agent-shell--active-requests-p "agent-shell")
 
-;;;###autoload
 (defun kdb-claude-check-stalls ()
   "Tell sessions mid-turn whose agent has gone quiet that it may be stuck.
 acp has no request timeout, so a hung connection leaves a session busy
@@ -1624,7 +1515,6 @@ can't be found there, and showing it again opens a second tab."
         (unless (eq (car tab) 'current-tab)
           (walk (alist-get 'ws tab)))))))
 
-;;;###autoload
 (defun kdb-claude--rename-keeps-tab (rename &rest args)
   "Around `rename-buffer': a renamed session keeps its tab.
 \(shell-maker itself now finds a renamed shell by its current name.)"
@@ -1668,7 +1558,6 @@ never one you chose; the same for the tab."
         (with-current-buffer viewport
           (rename-buffer (concat (buffer-name buf) agent-shell-viewport--suffix) t))))))
 
-;;;###autoload
 (defun kdb-claude--track-artifacts ()
   "Note the files this shell's session touches and writes; show documents.
 Also gives its links a right-click \"Copy link address\"."
@@ -1682,7 +1571,6 @@ Also gives its links a right-click \"Copy link address\"."
                                               (map-elt data :tool-call)))))
     (add-hook 'context-menu-functions #'kdb-claude--link-context-menu nil t)))
 
-;;;###autoload
 (defun kdb-reveal-in-file-manager (file)
   "Open FILE's folder in Explorer, Finder or the desktop's file manager.
 FILE is selected there; a directory is opened itself.  Interactively,
@@ -1708,7 +1596,6 @@ path goes on the kill ring, to paste in an attach dialog."
     (kill-new file)
     (message "Shown in file manager; path copied: %s" (abbreviate-file-name file))))
 
-;;;###autoload
 (defun kdb-claude-open-artifact (&optional reveal)
   "Open a file this session created, newest first, in the artifact pane.
 REVEAL (`kdb-claude-reveal-artifact'): pick one of their folders to open
@@ -1728,12 +1615,10 @@ in the file manager instead, to share from."
     (funcall (if reveal #'kdb-reveal-in-file-manager (lambda (f) (kdb-claude--show-artifact f t)))
              (expand-file-name
               (completing-read (if reveal "Open folder: " "File Claude created: ")
-                               (lambda (s p a)
-                                 (if (eq a 'metadata) '(metadata (display-sort-function . identity) (cycle-sort-function . identity))
-                                   (complete-with-action a names s p)))
+                               (completion-table-with-metadata
+                                names '((display-sort-function . identity) (cycle-sort-function . identity)))
                                nil t)))))
 
-;;;###autoload
 (defun kdb-claude-reveal-artifact ()
   "Open a folder this session created files in, in Explorer, Finder, etc."
   (interactive)
@@ -1787,7 +1672,6 @@ Elsewhere, raw fenced blocks."
 
 ;; Markdown fence languages -> org babel languages, where they differ.
 ;; Shell blocks never get here: they run in a project shell.
-(defconst kdb-claude--babel-langs '(("elisp" . "emacs-lisp")))
 
 (declare-function org-escape-code-in-string "org-src")
 (defvar explicit-shell-file-name)
@@ -1908,7 +1792,6 @@ one before it."
       (forward-line (if (get-text-property (point) 'agent-shell-markdown-source-block-body) -2 -1))
       (point))))
 
-;;;###autoload
 (defun kdb-claude-run-block (&optional run)
   "Take the code block at point, or the last one before it, to run it.
 Shell blocks go to the prompt of this project's shell in the bottom panel
@@ -1965,7 +1848,7 @@ block to edit, then \\[org-ctrl-c-ctrl-c]."
             (save-excursion
               (end-of-line)
               (insert (format " :dir %S" (abbreviate-file-name dir))))))
-      (insert (let ((lang (alist-get lang kdb-claude--babel-langs lang nil #'equal)))
+      (insert (let ((lang (if (equal lang "elisp") "emacs-lisp" lang)))
                 (format "#+begin_src %s :dir %S%s\n" lang (abbreviate-file-name dir)
                         (if (equal lang "emacs-lisp") "" " :results output"))))
       (save-excursion
@@ -2006,7 +1889,6 @@ first instead."
 (declare-function agent-shell-markdown--watermark-start "agent-shell-markdown")
 (declare-function org-babel-execute-src-block "ob-core")
 
-;;;###autoload
 (defun kdb-claude--render-markdown (&rest args)
   "Render like `agent-shell-markdown-replace-markup', taking its ARGS.
 Then code block labels also run their block, through org babel: x runs
@@ -2054,9 +1936,7 @@ tool calls and results are left out."
     (with-temp-buffer
       (insert-file-contents jsonl)
       (dolist (line (split-string (buffer-string) "\n" t))
-        (when-let* ((obj (ignore-errors
-                           (json-parse-string line :object-type 'alist :array-type 'list
-                                              :null-object nil :false-object nil)))
+        (when-let* ((obj (kdb-claude--json line))
                     ;; Not api-request-blob etc., which repeat messages
                     ((member (alist-get 'type obj) '("user" "assistant")))
                     ((not (or (alist-get 'isMeta obj) (alist-get 'isSidechain obj))))
@@ -2078,7 +1958,6 @@ tool calls and results are left out."
 (declare-function kdb/md-to-org-buffer "init-org")
 (declare-function agent-shell-session-id "agent-shell")
 
-;;;###autoload
 (defun kdb-claude-reply-to-org ()
   "Open this session's last reply as org, from its raw markdown.
 \\[org-export-dispatch] there exports it to HTML, markdown, ODT..."
@@ -2086,8 +1965,7 @@ tool calls and results are left out."
   (unless (derived-mode-p 'agent-shell-mode)
     (user-error "Run this in a Claude session buffer"))
   (let* ((id (or (agent-shell-session-id) (user-error "No session yet")))
-         (jsonl (or (car (file-expand-wildcards
-                          (expand-file-name (format "*/%s.jsonl" id) (kdb-claude--projects-dir))))
+         (jsonl (or (kdb-claude--session-jsonl id)
                     (user-error "No transcript for session %s" id)))
          (md (kdb-claude--last-reply jsonl)))
     (when (string-empty-p md) (user-error "No reply yet"))
@@ -2095,7 +1973,6 @@ tool calls and results are left out."
     (kdb/md-to-org-buffer md (format "*claude reply: %s*" (buffer-name)))
     (message (substitute-command-keys "\\<org-mode-map>\\[org-export-dispatch] to export"))))
 
-;;;###autoload
 (defun kdb-claude-copy-session-id ()
   "Copy this session's Claude id, for claude --resume and the like."
   (interactive)
@@ -2109,7 +1986,6 @@ tool calls and results are left out."
 (defvar-local kdb-claude--remote-control nil
   "Non-nil while this session is shared by `kdb-claude-remote-control'.")
 
-;;;###autoload
 (defun kdb-claude-remote-control ()
   "Share this session live with claude.ai/code and the Claude apps, or stop.
 Claude replies with its link; both sides can then send.  Run again to
@@ -2125,7 +2001,6 @@ here, so this is how the apps see one."
                "Sharing this session; its link comes in the reply"
              "Stopping sharing")))
 
-;;;###autoload
 (defun kdb-claude-usage ()
   "Show token usage and cost for recent weeks and months, via ccusage.
 It reads the local transcripts, so it covers this machine only."
@@ -2161,10 +2036,11 @@ It reads the local transcripts, so it covers this machine only."
   (with-current-buffer buf
     (or kdb-claude--id
         (setq kdb-claude--id
-              (or kdb-claude--next-id
-                  (format "%s-%04x"
-                          (file-name-nondirectory (directory-file-name default-directory))
-                          (random #x10000)))))))
+              (or kdb-claude--next-id (kdb-claude--new-id default-directory))))))
+
+(defun kdb-claude--new-id (dir)
+  "A new session id for a session in DIR."
+  (format "%s-%04x" (file-name-nondirectory (directory-file-name dir)) (random #x10000)))
 
 (defvar-local kdb-claude--provider-env nil
   "Environment pointing this session's Claude Code at another provider.")
@@ -2173,7 +2049,6 @@ It reads the local transcripts, so it covers this machine only."
 (defvar kdb-claude--next-env nil
   "Provider environment for the session being started.")
 
-;;;###autoload
 (defun kdb-claude--tag-client (make-client &rest args)
   "Around MAKE-CLIENT: give the session's process KDB_CLAUDE_SESSION, and
 the environment of the model provider it was started with, if any.
@@ -2189,7 +2064,6 @@ ARGS has the session buffer under :buffer."
 
 (declare-function agent-shell--current-shell "agent-shell")
 
-;;;###autoload
 (defun kdb-claude--keep-across-restart (restart &rest args)
   "Around RESTART, `agent-shell-restart' (ARGS), so `agent-shell-reload' too:
 the session keeps its id, model provider, tab, the files its tools
@@ -2243,7 +2117,6 @@ check the provider.")
           (mapcar (lambda (tier) (format "ANTHROPIC_DEFAULT_%s_MODEL=%s" tier model))
                   '("OPUS" "SONNET" "HAIKU"))))
 
-;;;###autoload
 (defun kdb-claude-start-model (provider model &optional dir)
   "Start a Claude Code session running on MODEL from PROVIDER, in DIR.
 Same tools, prompts and Emacs integration as any session; only the
@@ -2287,7 +2160,6 @@ unsent draft, and asks before continuing after a cancelled turn."
     (unless (shell-maker-busy)
       (agent-shell--prompt-queue-process-next))))
 
-;;;###autoload
 (defun kdb-claude-message (to text &optional from)
   "Send TEXT to the Claude session TO (an id or buffer name), as from FROM.
 Delivered when TO's current turn is over.  Meant for `emacsclient --eval'."
@@ -2344,7 +2216,6 @@ The one it used before in this tab, else a new split, marked as its own."
         (set-window-parameter win 'kdb-claude-session id)
         win)))
 
-;;;###autoload
 (defun kdb-claude-show (id what &optional line)
   "Show WHAT, a file or a buffer name, beside session ID in its tab, at LINE.
 Your tab, window and cursor stay where they are.  Meant for
@@ -2368,7 +2239,6 @@ Your tab, window and cursor stay where they are.  Meant for
               (recenter)))
           (format "Showing %s beside session %s" (buffer-name shown) id)))))
 
-;;;###autoload
 (defun kdb-claude-run (id command &optional dir shell)
   "Run COMMAND in the project shell of session ID, shown in its tab.
 DIR defaults to the session's directory.  SHELL is \"bash\" or \"pwsh\";
@@ -2388,10 +2258,7 @@ Emacs ever stops answering in one, its last line says which."
                   (kdb-claude--run-log "%s: in its tab" id)
                   (let* ((dir (file-name-as-directory
                                (expand-file-name (or dir (buffer-local-value 'default-directory buf)))))
-                         (kind (pcase shell
-                                 ("pwsh" 'pwsh)
-                                 ("bash" 'bash)
-                                 (_ (if (kdb-claude--bash) 'bash 'pwsh))))
+                         (kind (kdb-claude--block-shell-kind (if (member shell '("pwsh" "bash")) shell "")))
                          (before (process-list))
                          (shell (kdb-claude--block-to-shell kind command dir t)))
                     ;; Its shell started here (new, beside a busy one, or in a
@@ -2417,7 +2284,6 @@ Written at once, so it survives a frozen Emacs being killed."
       (write-region (concat (format-time-string "%F %T.%3N ") (apply #'format format-string args) "\n")
                     nil kdb-claude-run-log 'append 'silent))))
 
-;;;###autoload
 (defun kdb-claude-output (buffer &optional lines)
   "The last LINES (default 40) lines of BUFFER, such as a `kdb-claude-run' shell."
   (with-current-buffer (or (get-buffer buffer) (user-error "No buffer %s" buffer))
@@ -2695,7 +2561,6 @@ while a session that is ready may have left something running."
               (substitute-command-keys
                "\\<kdb-claude-processes-mode-map>\\[kdb-claude-processes-visit] go to session / open output  \\[kdb-claude-processes-kill] stop process  \\[kdb-claude-processes] refresh")))
 
-;;;###autoload
 (defun kdb-claude-processes ()
   "Show what each Claude session's commands are running, and their output.
 Busy or not: a background command (tests, a server) outlives its turn.
@@ -2769,7 +2634,6 @@ MCP servers, language servers and browsers a session keeps are left out."
          (kdb-claude--goto-session (get-text-property (point) 'kdb-session)))
         (t (user-error "Nothing here"))))
 
-;;;###autoload
 (defun kdb-claude-cleanup (id)
   "Close what session ID opened: its windows, and buffers it opened or started.
 A buffer another session still uses stays, as do unsaved changes; those
@@ -2819,22 +2683,19 @@ finish, or need a decision, report back by running:
 EOF
 )\"" from id from id))
 
-;;;###autoload
 (defun kdb-claude-spawn (dir prompt &optional from branch)
   "Start a Claude session in DIR and submit PROMPT; return its id.
 With BRANCH, work in that branch's worktree (created if needed).  With
 FROM, the id of the calling session, PROMPT ends with how to report back."
   (let* ((dir (file-name-as-directory (expand-file-name dir)))
          (dir (if branch (kdb-claude--worktree dir branch) dir))
-         (id (format "%s-%04x" (file-name-nondirectory (directory-file-name dir))
-                     (random #x10000)))
+         (id (kdb-claude--new-id dir))
          (buf (let ((kdb-claude--next-id id))
                 (kdb-claude--start-with
                  dir (if from (concat prompt (kdb-claude--report-back from id)) prompt)
                  nil 'background))))
     (kdb-claude--session-id buf)))
 
-;;;###autoload
 (defun kdb-claude-schedule (time dir prompt)
   "At TIME, start a Claude session in DIR and submit PROMPT.
 TIME is anything `run-at-time' takes: \"11:30pm\", \"2 hours\", \"30 min\".
@@ -2858,14 +2719,11 @@ does; for that, see Windows Task Scheduler."
 ;;; PR / CI watcher
 ;;; ============================================================
 
-(defvar kdb-claude-pr-poll-interval 150
+(defconst kdb-claude-pr-poll-interval 150
   "Seconds between CI polls of watched PRs.")
 
 (defvar kdb-claude-pr-log-lines 200
   "Failed-log lines sent per job.")
-
-(defvar kdb-claude-pr-merged-functions nil
-  "Abnormal hook run with (NUMBER BUFFER) when a watched PR is merged.")
 
 (cl-defstruct (kdb-claude--watch (:constructor kdb-claude--watch-create))
   buffer dir number seen polling)
@@ -2874,17 +2732,17 @@ does; for that, see Windows Task Scheduler."
 (defvar kdb-claude--pr-lookups nil "Session buffers whose PR is being looked up.")
 (defvar kdb-claude--pr-timer nil)
 
-(defun kdb-claude--gh (dir args callback)
-  "Run gh ARGS in DIR asynchronously.
+(defun kdb-claude--async (dir command callback)
+  "Run COMMAND, a list, in DIR asynchronously; return its process, or nil.
 Call CALLBACK with stdout, exit code and stderr; a failed spawn
 reports exit code -1."
-  (let ((buf (generate-new-buffer " *gh*"))
-        (err (generate-new-buffer " *gh-stderr*"))
+  (let ((buf (generate-new-buffer " *claude async*"))
+        (err (generate-new-buffer " *claude async stderr*"))
         (default-directory dir))
     (condition-case e
         (make-process
-         :name "gh" :buffer buf :noquery t :connection-type 'pipe
-         :coding 'utf-8 :command (cons "gh" args) :stderr err
+         :name (file-name-nondirectory (car command)) :buffer buf :noquery t :connection-type 'pipe
+         :coding 'utf-8 :command command :stderr err
          :sentinel (lambda (proc _)
                      (unless (process-live-p proc)
                        (let ((out (with-current-buffer buf (buffer-string)))
@@ -2895,7 +2753,8 @@ reports exit code -1."
                          (funcall callback out (process-exit-status proc) msg)))))
       (error (kill-buffer buf)
              (kill-buffer err)
-             (funcall callback "" -1 (error-message-string e))))))
+             (funcall callback "" -1 (error-message-string e))
+             nil))))
 
 (defun kdb-claude--json (string)
   "Parse STRING as JSON (alists, lists), or nil."
@@ -2952,7 +2811,7 @@ counts as new.  A log that can't be fetched yet is retried next poll."
                     (kdb-claude--notify (kdb-claude--watch-buffer w) (format "PR #%d CI failed" n) name))))
         (if (not run-id)
             (send "")
-          (kdb-claude--gh (kdb-claude--watch-dir w) (list "run" "view" run-id "--log-failed")
+          (kdb-claude--async (kdb-claude--watch-dir w) (list "gh" "run" "view" run-id "--log-failed")
                           (lambda (out status _)
                             (if (zerop status)
                                 (send (kdb-claude--failed-log out))
@@ -2986,24 +2845,22 @@ counts as new.  A log that can't be fetched yet is retried next poll."
     (setf (kdb-claude--watch-polling w) t)
     (let ((dir (kdb-claude--watch-dir w))
           (n (number-to-string (kdb-claude--watch-number w))))
-      (kdb-claude--gh
-       dir (list "pr" "view" n "--json" "state")
+      (kdb-claude--async
+       dir (list "gh" "pr" "view" n "--json" "state")
        (lambda (out &rest _)
          (if (not (kdb-claude--watch-live-p w))
              (setf (kdb-claude--watch-polling w) nil)
            (pcase (alist-get 'state (kdb-claude--json out))
              ("MERGED"
               (setf (kdb-claude--watch-polling w) nil)
-              (kdb-claude--watch-stop w "merged")
-              (run-hook-with-args 'kdb-claude-pr-merged-functions
-                                  (kdb-claude--watch-number w) (kdb-claude--watch-buffer w)))
+              (kdb-claude--watch-stop w "merged"))
              ("CLOSED"
               (setf (kdb-claude--watch-polling w) nil)
               (kdb-claude--watch-stop w "closed"))
              (_
               ;; gh exits non-zero while checks fail or are pending; trust the JSON.
-              (kdb-claude--gh
-               dir (list "pr" "checks" n "--json" "name,state,bucket,link")
+              (kdb-claude--async
+               dir (list "gh" "pr" "checks" n "--json" "name,state,bucket,link")
                (lambda (out &rest _)
                  (setf (kdb-claude--watch-polling w) nil)
                  (when (kdb-claude--watch-live-p w)
@@ -3040,7 +2897,6 @@ counts as new.  A log that can't be fetched yet is retried next poll."
     (kdb-claude--watch-poll w)
     w))
 
-;;;###autoload
 (defun kdb-claude-watch-pr (&optional number)
   "Watch CI on this session's PR and have the session fix failures.
 Finds the PR for the session's branch; with a prefix argument, asks for
@@ -3064,8 +2920,8 @@ session to stop."
      (t
       (push buf kdb-claude--pr-lookups)
       (message "Looking up the PR for this branch...")
-      (kdb-claude--gh
-       dir '("pr" "view" "--json" "number,url,headRefName,state")
+      (kdb-claude--async
+       dir '("gh" "pr" "view" "--json" "number,url,headRefName,state")
        (lambda (out status err)
          (unwind-protect
              (let ((pr (kdb-claude--json out)))
@@ -3107,7 +2963,6 @@ are remembered in `kdb-claude-antigravity-models'."
             (cons (if (and name (not (equal name id))) (format "%s (%s)" name id) id) id))
           kdb-claude-antigravity-models))
 
-;;;###autoload
 (defun kdb-claude-antigravity (dir model)
   "Start an Antigravity session (agy acp, Gemini models) in DIR on MODEL.
 Asks for the folder (the project root, or this folder, to start with) and
@@ -3192,11 +3047,6 @@ to log in, run: agy acp --login"
     ("S" "Sync & commit archive" kdb-claude-sync)
     ("i" "Import Desktop export" kdb-claude-import-export)
     ("!" "Set up this machine" kdb-claude-setup)]])
-
-(defun kdb-claude ()
-  "Claude menu."
-  (interactive)
-  (kdb-claude-menu))
 
 (provide 'init-claude-workflow)
 ;;; init-claude-workflow.el ends here

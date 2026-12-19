@@ -8,7 +8,7 @@
 (ert-deftest claude-wired-up-at-startup ()
   ;; What lisp/init-claude-packages.el sets up, without loading the commands.
   (should (featurep 'init-claude-packages))
-  (should (eq (key-binding (kbd "C-c l")) 'kdb-claude))
+  (should (eq (key-binding (kbd "C-c l")) 'kdb-claude-menu))
   (should (eq (key-binding (kbd "C-c '")) 'kdb-claude-answer))
   (should (fboundp 'kdb-claude-review-pr))
   (should (fboundp 'kdb-claude-queue-edit))

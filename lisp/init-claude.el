@@ -30,11 +30,6 @@
   "Read a string with PROMPT, keeping it out of saved minibuffer history."
   (read-string prompt nil 'kdb-claude-prompt-history))
 
-(defcustom kdb-claude-export-directory nil
-  "Path to extracted Claude Desktop data export directory."
-  :type '(choice (const nil) directory)
-  :group 'claude)
-
 (defun kdb-claude--archive-repo-p ()
   "Return non-nil if the archive directory is already a git repo."
   (file-directory-p (expand-file-name ".git" kdb-claude-archive-dir)))
@@ -50,6 +45,9 @@
         (call-process "git" nil nil nil "init")
         (with-temp-file (expand-file-name ".gitignore" dir)
           (insert "# Keep everything but half-written files\n*.tmp\n"))
+        ;; Both machines' lists of Emacs sessions kept when merging.
+        (with-temp-file (expand-file-name ".gitattributes" dir)
+          (insert "agent-shell/emacs-sessions merge=union\n"))
         (call-process "git" nil nil nil "add" ".")
         (call-process "git" nil nil nil "commit" "-m" "Init claude archive")))
     dir))
@@ -109,14 +107,8 @@ code page."
 (defun kdb-claude--session-jsonl (id)
   "Claude Code's transcript of session ID, or nil.
 It is always right under a project folder: deeper ones are subagents'."
-  (let ((dir (kdb-claude--projects-dir)))
-    (and (file-directory-p dir)
-         (seq-some (lambda (proj)
-                     (let ((f (expand-file-name (concat id ".jsonl") proj)))
-                       (and (file-exists-p f) f)))
-                   (directory-files dir t "\\`[^.]")))))
+  (car (file-expand-wildcards (expand-file-name (format "*/%s.jsonl" id) (kdb-claude--projects-dir)))))
 
-;;;###autoload
 (defun kdb-claude-transcript ()
   "Show this session's whole conversation so far beside it, as org.
 Everything, from before a resume too, folded by message: TAB opens one,
@@ -174,12 +166,7 @@ reconvert every session."
          (dest (expand-file-name "code-sessions/" archive))
          (source (kdb-claude--projects-dir))
          (count 0)
-         (skipped 0)
-         ;; Orgs from before #+CLIENT get upgraded by one full check per
-         ;; clone; after that, only Emacs sessions' CLIENT is read.  In .git,
-         ;; so it isn't committed: each clone upgrades its own.
-         (upgraded (expand-file-name ".git/kdb-claude-client-upgraded" archive))
-         (upgrade (not (file-exists-p upgraded))))
+         (skipped 0))
     (make-directory dest t)
     (when (file-directory-p source)
       (let* ((files (seq-remove (lambda (f) (string-match-p "/subagents/" f))
@@ -209,9 +196,7 @@ reconvert every session."
                             (time-less-p (file-attribute-modification-time org-attrs)
                                          (file-attribute-modification-time
                                           (file-attributes readable)))))
-                      (and (or upgrade emacs)
-                           (let ((client (kdb-claude--org-keyword org-file "CLIENT")))
-                             (or (null client) (and emacs (not (equal client "emacs")))))))
+                      (and emacs (not (equal (kdb-claude--org-keyword org-file "CLIENT") "emacs"))))
                   (condition-case err
                       (progn
                         (make-directory (file-name-directory org-file) t)
@@ -220,9 +205,7 @@ reconvert every session."
                     (file-error
                      (cl-incf skipped)
                      (message "Skipped %s: %s" jsonl (error-message-string err))))))))
-          (when tmp (delete-directory tmp t)))
-        (when (and upgrade (zerop skipped) (file-directory-p (file-name-directory upgraded)))
-          (write-region "" nil upgraded nil 'silent))))
+          (when tmp (delete-directory tmp t)))))
     (message "Synced %d Claude Code sessions%s" count
              (if (> skipped 0) (format " (%d unreadable, skipped)" skipped) ""))))
 
@@ -297,17 +280,23 @@ is served by a fresh run right after it."
                                   80 nil nil "…")
       "Claude Code Session")))
 
+(defun kdb-claude--worktree-main (dir)
+  "The main checkout of git worktree DIR, from its .git file; nil if not one.
+That file is \"gitdir: MAIN/.git/worktrees/NAME\"."
+  (when-let* ((git (expand-file-name ".git" dir))
+              ((file-regular-p git))
+              (line (ignore-errors (with-temp-buffer
+                                     (insert-file-contents git nil 0 1000)
+                                     (buffer-string))))
+              ((string-match "\\`gitdir: *\\(.+\\)/\\.git/worktrees/" line)))
+    (file-name-as-directory (expand-file-name (match-string 1 line) dir))))
+
 (defun kdb-claude--project-name (cwd)
   "The project CWD belongs to: for a git worktree, its main repository."
-  (let* ((dir (directory-file-name (subst-char-in-string ?\\ ?/ cwd)))
-         (git (expand-file-name ".git" dir)))
+  (let ((dir (directory-file-name (subst-char-in-string ?\\ ?/ cwd))))
     (file-name-nondirectory
      (directory-file-name
-      (or (and (file-regular-p git)
-               (with-temp-buffer
-                 (insert-file-contents git)
-                 (when (re-search-forward "^gitdir: \\(.*\\)/\\.git/worktrees/" nil t)
-                   (expand-file-name (match-string 1) dir))))
+      (or (kdb-claude--worktree-main dir)
           (and (string-match "\\([^/]+\\)/\\.claude/worktrees/" dir) (match-string 1 dir))
           (and (string-match "worktrees/\\([^/]+\\)/[^/]+\\'" dir) (match-string 1 dir))
           dir)))))
@@ -375,15 +364,6 @@ converting make the JSONL newer and are picked up next sync."
             (rename-file tmp org-file t))
         (when (file-exists-p tmp) (delete-file tmp))))))
 
-(defun kdb-claude--path-within-p (file dir)
-  "Non-nil if FILE is DIR or inside it, by name.
-Ignores case where file names do.  Not `file-equal-p' or
-`file-in-directory-p': with `w32-get-true-file-attributes' off, as on
-Windows here, they find any two folders equal."
-  (string-prefix-p (file-name-as-directory (expand-file-name dir))
-                   (file-name-as-directory (expand-file-name file))
-                   (memq system-type '(windows-nt cygwin darwin))))
-
 (defun kdb-claude--org-keyword (file keyword)
   "Return the value of #+KEYWORD in the header of org FILE."
   (with-temp-buffer
@@ -448,23 +428,21 @@ appended to, so the first cwd stays, however the mtime moves.")
     (dolist (proj (ignore-errors (directory-files (kdb-claude--projects-dir) t "\\`[^.]")))
       (when-let* (((file-directory-p proj))
                   (newest (car (sort (directory-files-and-attributes proj t "\\.jsonl\\'" t)
-                                     (lambda (a b) (time-less-p (file-attribute-modification-time (cdr b))
-                                                                (file-attribute-modification-time (cdr a)))))))
+                                     :key (lambda (f) (file-attribute-modification-time (cdr f)))
+                                     :lessp #'time-less-p :reverse t)))
                   (cwd (ignore-errors (with-memoization (gethash (car newest) kdb-claude--jsonl-cwd-cache)
                                         (kdb-claude--jsonl-cwd (car newest))))))
         (push (cons (file-name-as-directory (expand-file-name cwd))
                     (file-attribute-modification-time (cdr newest)))
               dirs)))
-    (sort dirs (lambda (a b) (time-less-p (cdr b) (cdr a))))))
+    (sort dirs :key #'cdr :lessp #'time-less-p :reverse t)))
 
 (defun kdb-claude-read-directory (prompt)
   "Read a directory with PROMPT, defaulting to the current project.
 Directories with Claude sessions come first, most recent first, then
 known projects and the repos of recent files.  Any other input is read
 as a directory name."
-  (let* ((tmps (list (expand-file-name temporary-file-directory)
-                     (file-truename temporary-file-directory)))
-         (claude (seq-remove (lambda (d) (or (seq-some (lambda (tmp) (string-prefix-p tmp (car d))) tmps)
+  (let* ((claude (seq-remove (lambda (d) (or (kdb-claude--temp-dir-p (car d))
                                              (not (file-directory-p (car d)))))
                              (kdb-claude--session-dirs)))
          (others (seq-remove
@@ -484,16 +462,14 @@ as a directory name."
          (here (and (project-current) (abbreviate-file-name (project-root (project-current)))))
          (choice (completing-read
                   (format-prompt (string-remove-suffix ": " prompt) here)
-                  (lambda (str pred action)
-                    (if (eq action 'metadata)
-                        `(metadata
-                          (display-sort-function . identity)
-                          (cycle-sort-function . identity)
-                          (annotation-function
-                           . ,(lambda (c)
-                                (when-let* ((time (cdr (assoc (expand-file-name c) claude))))
-                                  (format-time-string "  claude %Y-%m-%d %H:%M" time)))))
-                      (complete-with-action action cands str pred)))
+                  (completion-table-with-metadata
+                   cands
+                   `((display-sort-function . identity)
+                     (cycle-sort-function . identity)
+                     (annotation-function
+                      . ,(lambda (c)
+                           (when-let* ((time (cdr (assoc (expand-file-name c) claude))))
+                             (format-time-string "  claude %Y-%m-%d %H:%M" time))))))
                   nil nil nil nil here)))
     (file-name-as-directory
      (expand-file-name
@@ -536,6 +512,26 @@ is any other program on Claude's SDK, such as claude -p with JSON output.")
       (if (or (null client) (string-empty-p client))
           ""
         (or (cdr (assoc client kdb-claude--client-names)) client)))))
+
+(defun kdb-claude--nonempty (s)
+  "S, unless it is nil or empty."
+  (and s (not (string-empty-p s)) s))
+
+(defun kdb-claude--header-project (header)
+  "The project in HEADER, else its CWD's folder, else \"\"."
+  (or (kdb-claude--nonempty (cdr (assoc "PROJECT" header)))
+      (when-let* ((cwd (cdr (assoc "CWD" header)))) (file-name-nondirectory (directory-file-name cwd)))
+      ""))
+
+(defun kdb-claude--header-time (header)
+  "When HEADER's session was last active, as written, else \"\"."
+  (or (cdr (assoc "UPDATED" header)) (cdr (assoc "DATE" header)) ""))
+
+(defun kdb-claude--temp-dir-p (dir)
+  "Non-nil if DIR is in the temp folder, by either spelling: Windows gives
+it as KEVINB~1."
+  (seq-some (lambda (tmp) (kdb-claude--path-within-p dir tmp))
+            (list temporary-file-directory (file-truename temporary-file-directory))))
 
 (declare-function agent-shell-attention--tab-displays-buffer-p "agent-shell-attention")
 
@@ -641,26 +637,34 @@ a fresh Emacs (Windows above all) needn't read every session again."
 Not a short reply (\"yes\", \"push it\"), nor a message Emacs or Claude
 sent in your name (<task-notification>, [Message from ...]).  Reads the
 end of the file, all of it only when that has none."
+  (kdb-claude--from-end
+   file 32768
+   (lambda ()
+     (catch 'found
+       (while (re-search-backward "^\\* You\n\n" nil t)
+         (let* ((start (match-end 0))
+                (text (string-trim
+                       (replace-regexp-in-string
+                        "[ \t\n]+" " "
+                        (buffer-substring-no-properties
+                         start (save-excursion
+                                 (goto-char start)
+                                 (if (re-search-forward "^\\* \\(?:You\\|Claude\\)\n" nil t)
+                                     (match-beginning 0)
+                                   (point-max))))))))
+           (unless (or (< (length text) 20) (string-match-p "\\`[<[]" text))
+             (throw 'found text))))))))
+
+(defun kdb-claude--from-end (file tail fn)
+  "FN's value in a buffer of FILE's last TAIL bytes, point at the end;
+if nil, again with the whole file."
   (let ((size (file-attribute-size (file-attributes file))))
-    (catch 'found
-      (dolist (tail (list 32768 size))
-        (with-temp-buffer
-          (insert-file-contents file nil (max 0 (- size tail)) size)
-          (goto-char (point-max))
-          (while (re-search-backward "^\\* You\n\n" nil t)
-            (let* ((start (match-end 0))
-                   (text (string-trim
-                          (replace-regexp-in-string
-                           "[ \t\n]+" " "
-                           (buffer-substring-no-properties
-                            start (save-excursion
-                                    (goto-char start)
-                                    (if (re-search-forward "^\\* \\(?:You\\|Claude\\)\n" nil t)
-                                        (match-beginning 0)
-                                      (point-max))))))))
-              (unless (or (< (length text) 20) (string-match-p "\\`[<[]" text))
-                (throw 'found text)))))
-        (when (>= tail size) (throw 'found nil))))))
+    (seq-some (lambda (n)
+                (with-temp-buffer
+                  (insert-file-contents file nil (- size n) size)
+                  (goto-char (point-max))
+                  (funcall fn)))
+              (if (> size tail) (list tail size) (list size)))))
 
 (defun kdb-claude--history-when (time)
   "TIME (\"2026-12-14 21:21\") as the history shows it: \"Dec 14 21:21\" this
@@ -697,15 +701,11 @@ year, else the date.  The full time stays on it, for sorting."
              (when (or (null kdb-claude--history-search) (member f found))
                (let* ((attrs (file-attributes f))  ; once, for both caches
                       (h (kdb-claude--org-header f attrs))
-                      (cwd (cdr (assoc "CWD" h)))
                       (title (or (cdr (assoc "TITLE" h)) (file-name-base f)))
                       (asked (or (kdb-claude--cached kdb-claude--last-prompt-cache f attrs
                                                      (lambda () (kdb-claude--last-prompt f)))
                                  ""))
-                      (project (cond ((let ((p (cdr (assoc "PROJECT" h))))
-                                        (and p (not (string-empty-p p)) p)))
-                                     (cwd (file-name-nondirectory (directory-file-name cwd)))
-                                     (t "")))
+                      (project (kdb-claude--header-project h))
                       (branch (kdb-claude--history-branch h kdb-claude--worktrees)))
                  (when (or (null kdb-claude--history-filter)
                            (string-match-p kdb-claude--history-filter
@@ -714,27 +714,22 @@ year, else the date.  The full time stays on it, for sorting."
                                                         " ")))
                    (list f (vector (if (assoc (file-name-base f) live) "●" "")
                                    title asked
-                                   (kdb-claude--history-when
-                                    (or (cdr (assoc "UPDATED" h)) (cdr (assoc "DATE" h)) ""))
+                                   (kdb-claude--history-when (kdb-claude--header-time h))
                                    project branch))))))
            (kdb-claude--archived-orgs)))))
 
 (defun kdb-claude--last-message (file)
   "The last message in archived FILE as \"WHO: text\" on one line, or nil.
 Reads only the end of the file, unless the last message is longer."
-  (let ((size (file-attribute-size (file-attributes file))))
-    (catch 'found
-      (dolist (tail (list 20000 size))
-        (with-temp-buffer
-          (insert-file-contents file nil (max 0 (- size tail)) size)
-          (goto-char (point-max))
-          (when (re-search-backward "^\\* \\(You\\|Claude\\)\n" nil t)
-            (let ((who (match-string 1))
-                  (text (buffer-substring-no-properties (match-end 0) (point-max))))
-              (throw 'found
-                     (truncate-string-to-width
-                      (concat who ": " (string-trim (replace-regexp-in-string "[ \t\n]+" " " text)))
-                      140 nil nil "…")))))))))
+  (kdb-claude--from-end
+   file 20000
+   (lambda ()
+     (when (re-search-backward "^\\* \\(You\\|Claude\\)\n" nil t)
+       (let ((who (match-string 1))
+             (text (buffer-substring-no-properties (match-end 0) (point-max))))
+         (truncate-string-to-width
+          (concat who ": " (string-trim (replace-regexp-in-string "[ \t\n]+" " " text)))
+          140 nil nil "…"))))))
 
 (defun kdb-claude--history-preview (&rest _)
   "Eldoc for the session at point: where it's open, how it ended, size,
@@ -747,8 +742,7 @@ branch, where it came from, directory."
                        (kdb-claude--last-message file)
                        (when-let* ((n (cdr (assoc "MESSAGES" h)))) (concat n " messages"))
                        (cdr (assoc "BRANCH" h))
-                       (let ((source (kdb-claude--history-source file h)))
-                         (unless (string-empty-p source) source))
+                       (kdb-claude--nonempty (kdb-claude--history-source file h))
                        (when-let* ((cwd (cdr (assoc "CWD" h)))) (abbreviate-file-name cwd))))
        "  ·  "))))
 
@@ -836,7 +830,6 @@ that mention something, and RET opens one at the first mention.
               (substitute-command-keys
                "\\<kdb-claude-history-mode-map>\\[kdb-claude-history-open] open  \\[kdb-claude-history-resume] resume  \\[kdb-claude-history-kill] kill  \\[kdb-claude-history-copy-id] copy id  \\[kdb-claude-history-open-in-desktop] desktop  \\[kdb-claude-history-filter] filter  \\[kdb-claude-history-search] sessions mentioning  \\[kdb-claude-ask-archive] ask  \\[revert-buffer] refresh")))
 
-;;;###autoload
 (defun kdb-claude-history ()
   "List every past Claude session — Claude Code and imported Desktop chats.
 Shows the archive as it is, then redraws once a background sync is done."
@@ -1026,20 +1019,16 @@ A candidate is the project and title; its annotation (text property)
 says when, where it ran, and the branch.  One-shot claude -p calls and
 sessions in temporary folders are left out."
   (let* ((live (kdb-claude--live-sessions))
-         ;; Both spellings: Windows gives the temp folder as KEVINB~1.
-         (tmps (list (expand-file-name temporary-file-directory)
-                     (file-truename temporary-file-directory)))
          (row (lambda (f)
                 (let* ((h (kdb-claude--org-header f))
                        (cwd (cdr (assoc "CWD" h))))
                   (unless (or (equal (kdb-claude--history-source f h) "claude -p")
-                              (and cwd (seq-some (lambda (tmp) (kdb-claude--path-within-p cwd tmp))
-                                                 tmps)))
-                    (list f h (or (cdr (assoc "UPDATED" h)) (cdr (assoc "DATE" h)) ""))))))
-         (newest (lambda (rows) (sort rows (lambda (a b) (string> (nth 2 a) (nth 2 b))))))
+                              (and cwd (kdb-claude--temp-dir-p cwd)))
+                    (list f h (kdb-claude--header-time h))))))
+         (newest (lambda (rows) (sort rows :key (lambda (r) (nth 2 r)) :reverse t)))
          (files (sort (mapcar (lambda (f) (cons (file-attribute-modification-time (file-attributes f)) f))
                               (kdb-claude--archived-orgs))
-                      (lambda (a b) (time-less-p (car b) (car a)))))
+                      :key #'car :lessp #'time-less-p :reverse t))
          (open (funcall newest (seq-keep (lambda (m) (and (assoc (file-name-base (cdr m)) live)
                                                           (funcall row (cdr m))))
                                          files)))
@@ -1060,11 +1049,8 @@ sessions in temporary folders are left out."
      (lambda (r)
        (pcase-let* ((`(,f ,h ,updated) r)
                     (cwd (cdr (assoc "CWD" h)))
-                    (project (cond ((let ((p (cdr (assoc "PROJECT" h))))
-                                      (and p (not (string-empty-p p)) p)))
-                                   (cwd (file-name-nondirectory (directory-file-name cwd)))
-                                   (t "")))
-                    (base (format "%-16s %s" (truncate-string-to-width project 16 nil nil "…")
+                    (base (format "%-16s %s" (truncate-string-to-width (kdb-claude--header-project h)
+                                                                       16 nil nil "…")
                                   (or (cdr (assoc "TITLE" h)) (file-name-base f))))
                     (n (cl-incf (gethash base seen 0)))
                     (cand (if (= n 1) base (format "%s <%d>" base n))))
@@ -1074,15 +1060,13 @@ sessions in temporary folders are left out."
                  (delq nil (list (when-let* ((buf (cdr (assoc (file-name-base f) live))))
                                    (kdb-claude--session-place buf))
                                  (ignore-errors (kdb-claude--age (date-to-time updated)))
-                                 (let ((src (kdb-claude--history-source f h)))
-                                   (unless (string-empty-p src) src))
+                                 (kdb-claude--nonempty (kdb-claude--history-source f h))
                                  (cdr (assoc "BRANCH" h))
                                  (and cwd (abbreviate-file-name cwd))))
                  "  "))
                f)))
      (append open rows))))
 
-;;;###autoload
 (defun kdb-claude-recent ()
   "Continue a recent session, picked by project and title, newest first.
 Ones open in Emacs are on top and are gone to, not restarted.  For older
@@ -1097,30 +1081,22 @@ sessions, or to search what was said, see `kdb-claude-history'."
                                          (icomplete--vertical-minibuffer-setup))))
                  (completing-read
                   "Continue session: "
-                  (lambda (s p a)
-                    (if (eq a 'metadata)
-                        `(metadata (category . kdb-claude-session)
-                                   (display-sort-function . identity)
-                                   (cycle-sort-function . identity)
-                                   (annotation-function
-                                    . ,(lambda (c)
-                                         (when-let* ((ann (get-text-property
-                                                           0 'kdb-annotation (car (assoc c cands)))))
-                                           (concat "   " (propertize ann 'face 'completions-annotations))))))
-                      (complete-with-action a cands s p)))
+                  (completion-table-with-metadata
+                   cands
+                   `((category . kdb-claude-session)
+                     (display-sort-function . identity)
+                     (cycle-sort-function . identity)
+                     (annotation-function
+                      . ,(lambda (c)
+                           (when-let* ((ann (get-text-property
+                                             0 'kdb-annotation (car (assoc c cands)))))
+                             (concat "   " (propertize ann 'face 'completions-annotations)))))))
                   nil t))))
     (kdb-claude--resume (cdr (assoc pick cands)))))
 
 ;;; ============================================================
 ;;; Claude Desktop Export
 ;;; ============================================================
-
-(defun kdb-claude--find-export-dir ()
-  "Find the Claude export directory, prompting if not set."
-  (or kdb-claude-export-directory
-      (let ((dir (read-directory-name "Claude export directory: ")))
-        (setq kdb-claude-export-directory dir)
-        dir)))
 
 (defun kdb-claude--read-json (file)
   "Read JSON FILE and return parsed data."
@@ -1136,16 +1112,9 @@ sessions, or to search what was said, see `kdb-claude-history'."
         direct
       (car (directory-files-recursively dir "^conversations\\.json$")))))
 
-(defun kdb-claude--parse-conversations (dir)
-  "Parse conversations from export DIR."
-  (let ((file (kdb-claude--find-conversations-file dir)))
-    (unless file
-      (error "No conversations.json found in %s" dir))
-    (kdb-claude--read-json file)))
-
 (defun kdb-claude--format-date (date-str)
   "Format DATE-STR for display."
-  (if (and date-str (not (equal date-str :null)))
+  (if date-str
       (condition-case nil
           (format-time-string "%Y-%m-%d %H:%M"
                               (encode-time (parse-time-string
@@ -1157,7 +1126,7 @@ sessions, or to search what was said, see `kdb-claude-history'."
 (defun kdb-claude--conversation-title (conv)
   "Get display title for conversation CONV."
   (let ((name (alist-get 'name conv)))
-    (if (or (null name) (equal name :null) (string-empty-p name))
+    (if (or (null name) (string-empty-p name))
         "(untitled)"
       name)))
 
@@ -1192,13 +1161,14 @@ Id-like keys are skipped."
      content "\n"))
    (t (format "%s" content))))
 
-(defun kdb-claude-sync-desktop ()
-  "Sync Claude Desktop export to the archive as org files."
-  (interactive)
+(defun kdb-claude-sync-desktop (dir)
+  "Sync the Claude Desktop export in DIR to the archive as org files."
+  (interactive (list (read-directory-name "Claude export directory: ")))
   (let* ((archive (kdb-claude--ensure-archive))
          (dest (expand-file-name "desktop/" archive))
-         (dir (kdb-claude--find-export-dir))
-         (conversations (kdb-claude--parse-conversations dir))
+         (conversations (kdb-claude--read-json
+                         (or (kdb-claude--find-conversations-file dir)
+                             (error "No conversations.json found in %s" dir))))
          (count 0))
     (make-directory dest t)
     (dolist (conv conversations)
@@ -1230,7 +1200,6 @@ Id-like keys are skipped."
 ;;; Unified Sync & Search
 ;;; ============================================================
 
-;;;###autoload
 (defun kdb-claude-sync ()
   "Sync and commit the archive in the background, then push it."
   (interactive)
@@ -1308,7 +1277,6 @@ Then call DONE, if given, with t if it pushed."
     (if (not (kdb-claude--git-remote dir))
         (progn (message "Claude archive committed (no remote; add one with C-c l !)")
                (when done (funcall done nil)))
-      (kdb-claude--archive-union-sessions dir)
       (message "Claude archive committed; pulling...")
       (kdb-claude--archive-git
        dir '("fetch" "-q" "origin")
@@ -1327,29 +1295,12 @@ Then call DONE, if given, with t if it pushed."
                                   (call-process "git" nil nil nil "merge" "--abort"))
                                 (funcall finish nil "pull hit a conflict, nothing pushed")))))))))))))
 
-(defun kdb-claude--archive-union-sessions (dir)
-  "Have git merge DIR's list of Emacs sessions line by line, both machines' kept."
-  (let ((file (expand-file-name ".gitattributes" dir))
-        (line "agent-shell/emacs-sessions merge=union"))
-    (unless (and (file-exists-p file)
-                 (with-temp-buffer (insert-file-contents file) (search-forward line nil t)))
-      (with-temp-buffer
-        (insert line "\n")
-        (append-to-file (point-min) (point-max) file)))))
-
-;;;###autoload
 (defun kdb-claude-search (query)
   "Search all Claude archives for QUERY, as C-x g (`kdb-rg') does a project."
   (interactive (list (kdb-claude--read "Search Claude sessions: ")))
   (kdb-claude-sync-code-sessions-async)
-  (let ((dir (kdb-claude--ensure-archive)))
-    (if (fboundp 'kdb-rg)
-        (kdb-rg query dir)
-      (grep (format "rg --no-heading --line-number %s %s"
-                    (shell-quote-argument query)
-                    (shell-quote-argument dir))))))
+  (kdb-rg query (kdb-claude--ensure-archive)))
 
-;;;###autoload
 (defun kdb-claude-import-export (path)
   "Import a Claude data export from PATH and sync it to the archive.
 PATH is an export directory, a zip, a conversations.json, or the
@@ -1381,8 +1332,7 @@ in your browser, and running again on the same manifest imports them."
       (user-error "No conversations.json in %s (found: %s)" dest
                   (mapconcat #'file-name-nondirectory
                              (seq-take (directory-files-recursively dest "") 10) ", ")))
-    (setq kdb-claude-export-directory dest)
-    (kdb-claude-sync-desktop)))
+    (kdb-claude-sync-desktop dest)))
 
 (defun kdb-claude--unzip (zip dest)
   "Extract ZIP into DEST, with unzip or (on Windows) the bundled tar.
@@ -1481,7 +1431,6 @@ Other settings are left alone.  Return non-nil if FILE changed."
         (insert "\n"))
       t)))
 
-;;;###autoload
 (defun kdb-claude-setup ()
   "Set up this machine for the Claude workflow; safe to re-run.
 Creates the archive, makes Claude keep transcripts and let every
@@ -1547,7 +1496,6 @@ and the emacs-skills plugin.  Installs run in a compilation buffer."
 ;;; Ask & Resume
 ;;; ============================================================
 
-;;;###autoload
 (defun kdb-claude-ask-archive (question)
   "Ask Claude QUESTION about past sessions; it searches the archive to answer."
   (interactive (list (kdb-claude--read "Ask past sessions: ")))
@@ -1559,7 +1507,6 @@ and the emacs-skills plugin.  Installs run in a compilation buffer."
            "(code-sessions/, desktop/).  Search them with Grep to answer, "
            "citing the files you used.  Don't modify anything.\n\n" question)))
 
-;;;###autoload
 (defun kdb-claude-resume-archived (file)
   "Continue the session archived in org FILE.
 A Claude Code session resumes in its own directory.  Anything else (an

@@ -32,7 +32,7 @@
               kdb-claude-check-stalls kdb-claude--keep-across-restart
               kdb-claude--open-relative-link))
   (autoload fn "init-claude-workflow"))
-(dolist (spec '(("init-claude-workflow" kdb-claude kdb-claude-new
+(dolist (spec '(("init-claude-workflow" kdb-claude-menu kdb-claude-new
                  kdb-claude-send kdb-claude-answer kdb-claude-review
                  kdb-claude-watch-pr kdb-claude-schedule kdb-claude-run-block
                  kdb-claude-reply-to-org kdb-claude-usage kdb-claude-open-artifact
@@ -190,37 +190,36 @@ agy names them only once a session runs; kept across restarts.")
   (advice-add 'agent-shell-attention--message :around #'kdb-claude--permission-message)
   (agent-shell-attention-mode 1))
 
-(global-set-key (kbd "C-c l") #'kdb-claude)
+(global-set-key (kbd "C-c l") #'kdb-claude-menu)
 (global-set-key (kbd "C-c '") #'kdb-claude-answer)
 ;; Org and Markdown have their own C-c ': answer a waiting session first.
-(defun kdb-claude-answer-or-org-edit ()
-  "Answer a Claude session waiting on you, else `org-edit-special'."
+(defun kdb-claude-answer-or-edit ()
+  "Answer a Claude session waiting on you, else `org-edit-special' or
+`markdown-edit-code-block'."
   (interactive)
-  (if (bound-and-true-p kdb-claude--permissions)
-      (kdb-claude-answer)
-    (call-interactively #'org-edit-special)))
-(defun kdb-claude-answer-or-markdown-edit ()
-  "Answer a Claude session waiting on you, else `markdown-edit-code-block'."
-  (interactive)
-  (if (bound-and-true-p kdb-claude--permissions)
-      (kdb-claude-answer)
-    (call-interactively #'markdown-edit-code-block)))
+  (cond ((bound-and-true-p kdb-claude--permissions) (kdb-claude-answer))
+        ((derived-mode-p 'org-mode) (call-interactively #'org-edit-special))
+        (t (call-interactively #'markdown-edit-code-block))))
 (with-eval-after-load 'org
-  (define-key org-mode-map (kbd "C-c '") #'kdb-claude-answer-or-org-edit))
+  (define-key org-mode-map (kbd "C-c '") #'kdb-claude-answer-or-edit))
 (with-eval-after-load 'markdown-mode
-  (define-key markdown-mode-map (kbd "C-c '") #'kdb-claude-answer-or-markdown-edit))
+  (define-key markdown-mode-map (kbd "C-c '") #'kdb-claude-answer-or-edit))
+
+(defun kdb-claude--path-within-p (file dir)
+  "Non-nil if FILE is DIR or inside it, by name.
+Ignores case where file names do.  Not `file-equal-p' or
+`file-in-directory-p': with `w32-get-true-file-attributes' off, as on
+Windows here, they find any two folders equal."
+  (string-prefix-p (file-name-as-directory (expand-file-name dir))
+                   (file-name-as-directory (expand-file-name file))
+                   (memq system-type '(windows-nt cygwin darwin))))
 
 ;; Session transcripts stay out of recent files (and so out of var/recentf).
-;; By name: on Windows here `file-in-directory-p' takes a parent of the
-;; archive, such as ~/ opened in Dired, to be inside it.
 (with-eval-after-load 'recentf
   (add-to-list 'recentf-exclude
                (lambda (f)
-                 (string-prefix-p (file-name-as-directory
-                                   (expand-file-name (or (bound-and-true-p kdb-claude-archive-dir)
-                                                         "~/.claude-archive")))
-                                  (expand-file-name f)
-                                  (memq system-type '(windows-nt cygwin darwin))))))
+                 (kdb-claude--path-within-p
+                  f (or (bound-and-true-p kdb-claude-archive-dir) "~/.claude-archive")))))
 
 ;; Keep the archive current so search/ask/resume see recent sessions.
 ;; The conversion runs in a background Emacs, so idle time never freezes.

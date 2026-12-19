@@ -21,9 +21,7 @@
   (setq kdb-claude--artifact-pane nil)
   (let ((buf (generate-new-buffer "*Claude test*")))
     (with-current-buffer buf
-      (setq default-directory test-dir)
-      ;; Off by default (chat links instead); these tests are of it on.
-      (setq-local kdb-claude-artifact-auto-show t))
+      (setq default-directory test-dir))
     (switch-to-buffer buf)
     buf))
 
@@ -42,20 +40,6 @@
   (delq nil (mapcar (lambda (w) (unless (eq w (selected-window))
                                   (buffer-file-name (window-buffer w))))
                     (window-list))))
-
-(ert-deftest artifact-document-shows-in-side-pane ()
-  (let ((buf (test-session)))
-    (test-write buf "t1" "report.md")
-    (should (equal (test-shown) (list (expand-file-name "report.md" test-dir))))
-    (should (eq (selected-window) (get-buffer-window buf)))   ; typing stays in the session
-    (should (equal (window-buffer (window-in-direction 'right (get-buffer-window buf)))
-                   (get-file-buffer (expand-file-name "report.md" test-dir))))
-    ;; The next document replaces it in the same pane.
-    (let ((pane (car kdb-claude--artifact-pane)))
-      (test-write buf "t2" "notes.org")
-      (should (eq (car kdb-claude--artifact-pane) pane))
-      (should (equal (test-shown) (list (expand-file-name "notes.org" test-dir))))
-      (should (= 2 (length (window-list)))))))
 
 (ert-deftest bare-document-paths-in-a-reply-are-links ()
   (require 'agent-shell-markdown)
@@ -127,34 +111,13 @@
                                             (:raw-input . ((file_path . ,(expand-file-name "a.md" test-dir))
                                                            (content . "x"))))))
     (should (equal (buffer-local-value 'kdb-claude--artifacts buf)
-                   (list (expand-file-name "a.md" test-dir))))
-    (should (equal (test-shown) (list (expand-file-name "a.md" test-dir))))))
-
-(ert-deftest artifact-rewrite-refreshes-pane ()
-  (let ((buf (test-session))
-        (file nil))
-    (test-write buf "t1" "plan.md")
-    (setq file (expand-file-name "plan.md" test-dir))
-    (sleep-for 1.1)                              ; a newer mtime
-    (with-temp-file file (insert "# plan v2\n"))
-    (kdb-claude--note-artifact buf "t2" `((:status . "completed") (:kind . "edit")
-                                          (:raw-input . ((file_path . ,file) (content . "# plan v2\n")))))
-    (should (equal (with-current-buffer (get-file-buffer file) (buffer-string)) "# plan v2\n"))
-    (should (equal (buffer-local-value 'kdb-claude--artifacts buf) (list file)))))
-
-(ert-deftest artifact-auto-show-off ()
-  (let ((buf (test-session))
-        (kdb-claude-artifact-auto-show nil))
-    (test-write buf "t1" "report.md")
-    (should-not (test-shown))
-    (should (buffer-local-value 'kdb-claude--artifacts buf))))
+                   (list (expand-file-name "a.md" test-dir))))))
 
 (ert-deftest artifact-open-picks-newest-first ()
   (let ((buf (test-session))
         offered)
-    (let ((kdb-claude-artifact-auto-show nil))
-      (test-write buf "t1" "old.md")
-      (test-write buf "t2" "new.el"))
+    (test-write buf "t1" "old.md")
+    (test-write buf "t2" "new.el")
     (cl-letf (((symbol-function 'completing-read)
                (lambda (_prompt table &rest _)
                  (should (eq (cdr (assq 'display-sort-function
@@ -184,44 +147,22 @@
                          (:tool-call . ((:status . "completed") (:kind . "edit")
                                         (:raw-input . ((file_path . ,(expand-file-name "via-event.md" test-dir))
                                                        (content . "x")))))))))
-    (should (equal (test-shown) (list (expand-file-name "via-event.md" test-dir))))))
-
-(ert-deftest artifact-hidden-session-leaves-layout-alone ()
-  ;; A session in another tab (not visible) writes a document.
-  (let ((buf (test-session)) msg)
-    (switch-to-buffer (get-buffer-create "*my work*"))
-    (cl-letf (((symbol-function 'message)
-               (lambda (fmt &rest args) (setq msg (apply #'format fmt args)))))
-      (test-write buf "t1" "report.md"))
-    (should (= 1 (length (window-list))))
-    (should (eq (window-buffer (selected-window)) (get-buffer "*my work*")))
-    (should (equal msg (format "%s created report.md (C-c l a to open)" (buffer-name buf))))
-    (should (buffer-local-value 'kdb-claude--artifacts buf))))
+    (should (equal (buffer-local-value 'kdb-claude--artifacts buf)
+                   (list (expand-file-name "via-event.md" test-dir))))))
 
 (ert-deftest artifact-reused-pane-is-not-taken-over ()
-  (let ((buf (test-session)))
-    (test-write buf "t1" "report.md")
-    (let ((pane (car kdb-claude--artifact-pane)))
-      ;; You use the pane for your own work...
-      (set-window-buffer pane (get-buffer-create "*my work*"))
-      (test-write buf "t2" "notes.md")
-      ;; ...so the next document gets a new pane beside the session.
-      (should (eq (window-buffer pane) (get-buffer "*my work*")))
-      (should (member (expand-file-name "notes.md" test-dir) (test-shown)))
-      (should-not (eq (car kdb-claude--artifact-pane) pane)))))
-
-(ert-deftest artifact-pane-opens-beside-the-session ()
-  ;; The session is visible, but you're in another window.
-  (let* ((buf (test-session))
-         (other (split-window (selected-window) nil 'below)))
-    (set-window-buffer other (get-buffer-create "*my work*"))
-    (select-window other)
-    (test-write buf "t1" "report.md")
-    (should (eq (selected-window) other))
-    (should (equal (window-buffer (window-in-direction 'right (get-buffer-window buf)))
-                   (get-file-buffer (expand-file-name "report.md" test-dir))))))
-
-
+  (test-session)
+  (with-temp-file (expand-file-name "report.md" test-dir) (insert "# r\n"))
+  (with-temp-file (expand-file-name "notes.md" test-dir) (insert "# n\n"))
+  (kdb-claude--show-artifact (expand-file-name "report.md" test-dir))
+  (let ((pane (car kdb-claude--artifact-pane)))
+    ;; You use the pane for your own work...
+    (set-window-buffer pane (get-buffer-create "*my work*"))
+    (kdb-claude--show-artifact (expand-file-name "notes.md" test-dir))
+    ;; ...so the next document gets a new pane beside the session.
+    (should (eq (window-buffer pane) (get-buffer "*my work*")))
+    (should (member (expand-file-name "notes.md" test-dir) (test-shown)))
+    (should-not (eq (car kdb-claude--artifact-pane) pane))))
 
 (ert-deftest header-gets-symbol-font-fallbacks ()
   (let* ((model (list (cons :buffer-name "x") (cons :font-family "Comic Code") (cons :width 800)))
@@ -328,11 +269,10 @@
 (ert-deftest artifact-reveal-offers-folders ()
   (let ((buf (test-session))
         offered opened)
-    (let ((kdb-claude-artifact-auto-show nil))
-      (make-directory (expand-file-name "out" test-dir))
-      (test-write buf "t1" "a.md")
-      (test-write buf "t2" "out/b.docx")
-      (test-write buf "t3" "c.md"))
+    (make-directory (expand-file-name "out" test-dir))
+    (test-write buf "t1" "a.md")
+    (test-write buf "t2" "out/b.docx")
+    (test-write buf "t3" "c.md")
     (cl-letf (((symbol-function 'completing-read)
                (lambda (_prompt table &rest _)
                  (setq offered (all-completions "" table))
@@ -380,16 +320,6 @@
     (should (equal (buffer-local-value 'kdb-claude--artifacts buf)
                    (list (expand-file-name "report.md" test-dir))))))
 
-(ert-deftest artifact-announcement-waits-for-no-prompt ()
-  ;; A session you're not looking at doesn't write over a prompt you're answering.
-  (let ((buf (test-session)) msgs)
-    (switch-to-buffer (get-buffer-create "*my work*"))
-    (cl-letf (((symbol-function 'message) (lambda (&rest args) (push args msgs)))
-              ((symbol-function 'active-minibuffer-window) (lambda () (selected-window))))
-      (test-write buf "t1" "report.md"))
-    (should (buffer-local-value 'kdb-claude--artifacts buf))   ; still listed
-    (should-not msgs)))
-
 (ert-deftest session-id-copied-and-shared-live ()
   (let ((buf (test-session)) queued
         (interprogram-cut-function nil)          ; the kill ring only, no clipboard
@@ -436,9 +366,9 @@
         (clrhash kdb-claude--project-files)
         (clrhash kdb-claude--project-files-reading)
         (kdb-claude--refresh-project-files)
-        (should (processp (plist-get captured :stderr)))
+        (should (bufferp (plist-get captured :stderr)))
         (should-not (eq (plist-get captured :stderr) (plist-get captured :buffer)))
-        (delete-process (plist-get captured :stderr))
+        (kill-buffer (plist-get captured :stderr))
         (dolist (p (process-list))
           (when (string-prefix-p "fake-git" (process-name p)) (delete-process p)))
         (kill-buffer (plist-get captured :buffer))
@@ -1383,5 +1313,5 @@
               (should (link-at "src/ "))
               (should (equal (link-at "src/app.ts") touched))
               (should-not (link-at "and/or")))))
-      (clrhash kdb-claude--worktrees)
+      (clrhash kdb-claude--repo-worktrees)
       (delete-directory top t))))

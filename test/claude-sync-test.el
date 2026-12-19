@@ -262,7 +262,7 @@ under a path limit that makes LONG's transcripts too long to open."
                    "example-repo"))
     (delete-directory root t)))
 
-(ert-deftest sync-upgrades-old-archives-and-history-shows-project ()
+(ert-deftest sync-and-history-show-project ()
   (let* ((root (file-name-as-directory (make-temp-file "claude-sync" t)))
          (projects (expand-file-name "projects/" root))
          (archive (expand-file-name "archive/" root))
@@ -270,10 +270,6 @@ under a path limit that makes LONG's transcripts too long to open."
     (test-jsonl-lines (expand-file-name "-p/s1.jsonl" projects)
                       (test-user "hello" "/src/example-repo/.claude/worktrees/brave-tesla")
                       '((type . "ai-title") (aiTitle . "Fix login redirect loop")))
-    ;; An archive written before #+PROJECT existed, newer than the transcript.
-    (make-directory (file-name-directory org) t)
-    (with-temp-file org (insert "#+TITLE: hello\n#+CWD: /src/example-repo/.claude/worktrees/brave-tesla\n\n"))
-    (set-file-times org (time-add nil 3600))
     (cl-letf (((symbol-function 'kdb-claude--projects-dir) (lambda () projects))
               ((symbol-function 'kdb-claude--ensure-archive) (lambda () archive)))
       (should (equal (kdb-claude-sync-code-sessions) "Synced 1 Claude Code sessions"))
@@ -627,21 +623,15 @@ Not a stub: `tabulated-list-get-id' is inlined in compiled code."
 
 ;;; Doing less on a big archive
 
-(ert-deftest sync-reads-client-only-until-upgraded ()
+(ert-deftest sync-reads-client-only-of-emacs-sessions ()
   (let* ((root (file-name-as-directory (make-temp-file "claude-sync" t)))
          (projects (expand-file-name "projects/" root))
          (archive (expand-file-name "archive/" root))
-         (old (expand-file-name "code-sessions/-p/s0.org" archive))
          (keyword (symbol-function 'kdb-claude--org-keyword))
          reads)
     (make-directory (expand-file-name ".git" archive) t)
-    (test-jsonl-lines (expand-file-name "-p/s0.jsonl" projects) (test-user "old" "/tmp/x" nil "cli"))
     (test-jsonl-lines (expand-file-name "-p/s1.jsonl" projects) (test-user "a" "/tmp/x" nil "cli"))
     (test-jsonl-lines (expand-file-name "-p/e1.jsonl" projects) (test-user "b" "/tmp/x" nil "sdk-ts"))
-    ;; From before #+CLIENT, and newer than its transcript.
-    (make-directory (file-name-directory old) t)
-    (with-temp-file old (insert "#+TITLE: old\n\n"))
-    (set-file-times old (time-add nil 3600))
     (cl-letf (((symbol-function 'kdb-claude--projects-dir) (lambda () projects))
               ((symbol-function 'kdb-claude--ensure-archive) (lambda () archive))
               ((symbol-function 'kdb-claude--emacs-session-ids) (lambda () '("e1")))
@@ -649,10 +639,8 @@ Not a stub: `tabulated-list-get-id' is inlined in compiled code."
                (lambda (file kw)
                  (when (equal kw "CLIENT") (push (file-name-base file) reads))
                  (funcall keyword file kw))))
-      ;; First sync in this clone: every org checked, the old one upgraded.
-      (should (equal (kdb-claude-sync-code-sessions) "Synced 3 Claude Code sessions"))
-      (should (equal (funcall keyword old "CLIENT") "cli"))
-      ;; Then only Emacs sessions' CLIENT is read.
+      (should (equal (kdb-claude-sync-code-sessions) "Synced 2 Claude Code sessions"))
+      ;; Only Emacs sessions' CLIENT is read.
       (setq reads nil)
       (should (equal (kdb-claude-sync-code-sessions) "Synced 0 Claude Code sessions"))
       (should (equal reads '("e1"))))
@@ -686,13 +674,12 @@ Not a stub: `tabulated-list-get-id' is inlined in compiled code."
 
 (ert-deftest desktop-chat-mtime-is-its-last-activity ()
   (let ((archive (file-name-as-directory (make-temp-file "archive" t))))
-    (cl-letf (((symbol-function 'kdb-claude--ensure-archive) (lambda () archive))
-              ((symbol-function 'kdb-claude--find-export-dir) (lambda () archive))
-              ((symbol-function 'kdb-claude--parse-conversations)
-               (lambda (_) '(((uuid . "c1") (name . "A chat")
-                              (created_at . "2026-04-01T10:00:00.000000Z")
-                              (updated_at . "2026-04-19T02:32:10.123456Z"))))))
-      (kdb-claude-sync-desktop))
+    (with-temp-file (expand-file-name "conversations.json" archive)
+      (insert "[{\"uuid\": \"c1\", \"name\": \"A chat\","
+              " \"created_at\": \"2026-04-01T10:00:00.000000Z\","
+              " \"updated_at\": \"2026-04-19T02:32:10.123456Z\"}]"))
+    (cl-letf (((symbol-function 'kdb-claude--ensure-archive) (lambda () archive)))
+      (kdb-claude-sync-desktop archive))
     (should (< (abs (float-time
                      (time-subtract (file-attribute-modification-time
                                      (file-attributes (expand-file-name "desktop/c1.org" archive)))
@@ -800,6 +787,7 @@ Not a stub: `tabulated-list-get-id' is inlined in compiled code."
             (funcall git root "clone" "-q" remote dir)
             (funcall git dir "config" "user.name" "t")
             (funcall git dir "config" "user.email" "t@t"))
+          (funcall write a ".gitattributes" "agent-shell/emacs-sessions merge=union\n")
           (funcall write a "agent-shell/emacs-sessions" "s1\n")
           (funcall write a "agent-shell/agent/history" (prin1-to-string (funcall ring "base")))
           (funcall commit a "a1")
