@@ -286,4 +286,3 @@ Do this once per machine (e.g. the Windows work machine).
 Copy `personal.el.template` to `personal.el` and configure:
 
 - `kdb-sql-connections` — Azure SQL connection list
-- `kdb-claude-export-directory` — Claude Desktop export path
