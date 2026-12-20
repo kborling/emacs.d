@@ -48,6 +48,8 @@ setTimeout(() => { const d = document.createElement('div'); d.id = 'later'; d.te
 <meta http-equiv=\"Content-Security-Policy\" content=\"style-src 'self'\"></head><body><h1>Strict</h1></body></html>")
     ("data.json" . "{\"n\": 7}")))
 
+(defconst web-test--dir (file-name-directory (or load-file-name buffer-file-name)))
+
 (defvar web-test--process nil)
 (defvar web-test--replies nil "Id -> callback, for answers still to come.")
 (defvar web-test--port nil)
@@ -176,8 +178,7 @@ setTimeout(() => { const d = document.createElement('div'); d.id = 'later'; d.te
 (ert-deftest web-works-a-local-site-like-playwright ()
   (skip-unless (web-test--available-p))
   (let* ((dir (file-name-as-directory (make-temp-file "kdb-web-site" t)))
-         (bridge (expand-file-name "web-bridge.py" (file-name-directory (or load-file-name buffer-file-name
-                                                                              (locate-library "web-test")))))
+         (bridge (expand-file-name "web-bridge.py" web-test--dir))
          (web-test--replies nil) (web-test--port nil)
          (kdb-web-timeout 8)
          (kdb-web--dark nil))
