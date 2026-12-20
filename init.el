@@ -723,8 +723,9 @@ For `window-size-change-functions' and `window-buffer-change-functions'."
   (keymap-set neo-term-mode-map "C-y" #'kdb-neo-term-yank)
   (add-hook 'neo-term-mode-hook #'kdb-neo-term--one-cursor))
 
-;; Smooth scrolling.  NEO Emacs turns pixel scrolling on itself;
-;; momentum and interpolation there made scrolling jump.
+;; Smooth scrolling.  NEO Emacs turns pixel scrolling on only for its
+;; first GUI frame, never in a daemon; momentum and interpolation there
+;; made scrolling jump.
 (setq mouse-wheel-scroll-amount '(1 ((shift) . 5))
       mouse-wheel-progressive-speed nil
       scroll-preserve-screen-position t)
@@ -733,8 +734,8 @@ For `window-size-change-functions' and `window-buffer-change-functions'."
         pixel-scroll-precision-momentum-tick 0.016  ; ~60fps
         pixel-scroll-precision-momentum-seconds 0.75
         pixel-scroll-precision-large-scroll-height 40.0
-        pixel-scroll-precision-interpolation-factor 30.0)
-  (add-hook 'after-init-hook #'pixel-scroll-precision-mode))
+        pixel-scroll-precision-interpolation-factor 30.0))
+(add-hook 'after-init-hook #'pixel-scroll-precision-mode)
 
 ;; Inline completion preview (ghost text)
 ;; After a pause, not every key: eglot's completion is a request that
