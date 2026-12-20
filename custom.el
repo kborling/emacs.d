@@ -10,11 +10,10 @@
  '(package-selected-packages
    '(acme-theme agent-review agent-shell agent-shell-attention angular-mode
                 cape compat corfu csv-mode diff-hl eat eglot eglot-booster
-                exec-path-from-shell faceup fleury-theme flymake hl-todo
-                marginalia markdown-mode memmet-mode multiple-cursors
-                orderless org org-appear org-modern peg powershell project
-                tabspaces tempel-collection tramp transient treesit-expand
-                uwu-theme vc-msg))
+                exec-path-from-shell fleury-theme flymake hl-todo marginalia
+                markdown-mode memmet-mode multiple-cursors orderless org
+                org-appear org-modern powershell project tabspaces
+                tempel-collection transient treesit-expand uwu-theme vc-msg))
  '(package-vc-selected-packages
    '((fleury-theme :url "https://github.com/kborling/fleury-theme.el")
      (uwu-theme :url "https://github.com/kborling/uwu-theme")
