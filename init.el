@@ -1045,15 +1045,6 @@ Names buffer after the directory for easier identification."
 (add-hook 'shell-mode-hook #'kdb-shell--quiet-bash)
 
 
-(defun toggle-theme ()
-  "Toggle between available themes."
-  (interactive)
-  (let* ((current-theme (car custom-enabled-themes))
-         (available-themes (mapcar 'symbol-name (custom-available-themes)))
-         (chosen-theme (completing-read "Select a theme: " available-themes nil t nil nil current-theme)))
-    (mapc #'disable-theme custom-enabled-themes)
-    (load-theme (intern chosen-theme) t)))
-
 (defun kdb-move-to-beginning-of-line ()
   "Move point to the first non-whitespace character of the line.
 If point is already there, move to the true beginning of the line."
@@ -1114,7 +1105,7 @@ If point is at the end of the line, kill the whole line including the newline."
                    ("C-c e v" . config-visit)
                    ("C-c e r" . config-reload)
                    ("C-c e d" . kdb-doctor)
-                   ("C-c t h" . toggle-theme)
+                   ("C-c t h" . kdb/theme-set)
                    ("C-c t f" . toggle-frame-fullscreen)))
     (keymap-set global-map key cmd)))
 
