@@ -153,25 +153,6 @@ The folder's file is created by the first capture into it."
 
   )
 
-;; Define function outside of use-package
-(defun kdb/org-wrap-source-block (lang)
-  "Wrap region in org source code block with LANG."
-  (interactive
-   (list (completing-read "Language: "
-                         '("emacs-lisp" "python" "javascript" "bash" "shell" 
-                           "sql" "json" "yaml" "xml" "html" "css" "c" "cpp"
-                           "java" "go" "rust" "typescript" "ruby" "php")
-                         nil nil nil nil "emacs-lisp")))
-  (if (use-region-p)
-      (let ((beg (region-beginning))
-            (end (region-end)))
-        (goto-char end)
-        (insert "\n#+end_src")
-        (goto-char beg)
-        (insert (format "#+begin_src %s\n" lang)))
-    (insert (format "#+begin_src %s\n\n#+end_src" lang))
-    (forward-line -1)))
-
 (use-package org-modern
   :after org
   :hook (org-mode . org-modern-mode)
@@ -566,46 +547,6 @@ opening another that `find-file' would then put back over."
       (org-table-export file "orgtbl-to-csv")
       (message "Table exported to %s" file))))
 
-;; Markdown preview — render markdown buffers as HTML in EWW
-(defun kdb/markdown-preview ()
-  "Preview current markdown buffer rendered as HTML in EWW."
-  (interactive)
-  (let* ((content (buffer-substring-no-properties (point-min) (point-max)))
-         (html-file (make-temp-file "md-preview-" nil ".html"))
-         (css "body{font-family:sans-serif;max-width:50em;margin:2em auto;padding:0 1em;line-height:1.6}
-               pre{background:#f4f4f4;padding:1em;overflow-x:auto;border-radius:4px}
-               code{background:#f4f4f4;padding:0.2em 0.4em;border-radius:3px}
-               blockquote{border-left:3px solid #ccc;margin:1em 0;padding-left:1em;color:#555}
-               h1,h2,h3{margin-top:1.5em}
-               table{border-collapse:collapse}td,th{border:1px solid #ddd;padding:0.5em}"))
-    (with-temp-file html-file
-      (insert "<!DOCTYPE html><html><head><meta charset='utf-8'>")
-      (insert (format "<style>%s</style></head><body>" css))
-      ;; Basic markdown to HTML conversion
-      (let ((text content))
-        ;; Code blocks
-        (setq text (replace-regexp-in-string
-                    "```\\([a-z]*\\)\n\\(\\(?:.*\n\\)*?\\)```"
-                    "<pre><code class=\"\\1\">\\2</code></pre>" text))
-        ;; Headers
-        (setq text (replace-regexp-in-string "^### \\(.*\\)$" "<h3>\\1</h3>" text))
-        (setq text (replace-regexp-in-string "^## \\(.*\\)$" "<h2>\\1</h2>" text))
-        (setq text (replace-regexp-in-string "^# \\(.*\\)$" "<h1>\\1</h1>" text))
-        ;; Bold/italic
-        (setq text (replace-regexp-in-string "\\*\\*\\([^*]+\\)\\*\\*" "<strong>\\1</strong>" text))
-        (setq text (replace-regexp-in-string "\\*\\([^*]+\\)\\*" "<em>\\1</em>" text))
-        ;; Inline code
-        (setq text (replace-regexp-in-string "`\\([^`]+\\)`" "<code>\\1</code>" text))
-        ;; Links
-        (setq text (replace-regexp-in-string "\\[\\([^]]+\\)\\](\\([^)]+\\))" "<a href=\"\\2\">\\1</a>" text))
-        ;; List items
-        (setq text (replace-regexp-in-string "^- \\(.*\\)$" "<li>\\1</li>" text))
-        ;; Paragraphs
-        (setq text (replace-regexp-in-string "\n\n" "</p><p>" text))
-        (insert "<p>" text "</p>"))
-      (insert "</body></html>"))
-    (eww-open-file html-file)))
-
 (defun kdb/export-deliverable ()
   "Export current buffer to a deliverable format.
 Uses built-in org export where possible, pandoc for DOCX/PDF."
@@ -657,12 +598,11 @@ Uses built-in org export where possible, pandoc for DOCX/PDF."
         (message "Converted to %s" out-file)
       (message "Pandoc conversion failed"))))
 
-(keymap-set org-mode-map "C-c o b" #'kdb/org-wrap-source-block)
 (keymap-set org-mode-map "C-c o S" #'kdb/org-screenshot)
 (keymap-set org-mode-map "C-c o y" #'yank-media)
 (keymap-set org-mode-map "C-c o x" #'kdb/export-deliverable)
 (with-eval-after-load 'markdown-mode
-  (define-key markdown-mode-map (kbd "C-c C-p") #'kdb/markdown-preview))
+  (define-key markdown-mode-map (kbd "C-c C-p") #'markdown-live-preview-mode))
 
 (provide 'init-org)
 ;;; init-org.el ends here
