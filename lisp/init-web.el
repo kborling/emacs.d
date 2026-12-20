@@ -269,9 +269,6 @@ sets off is said no to, and they're told)."
   "Keep the page's console, errors, fetch/XHR requests and dialogs, once;
 each %s is where `kdb-web--menu-js' goes, put in or brought up to date.")
 
-(defconst kdb-web--menu-version 3
-  "Raise it when `kdb-web--menu-js' changes: open pages then take the new one.")
-
 (defconst kdb-web--menu-js "
 (() => {
   const V = %d, k = window.__kdb;
@@ -339,6 +336,10 @@ each %s is where `kdb-web--menu-js' goes, put in or brought up to date.")
 find; inspect, copy a locator; go to, dark or light, say yes to the next
 question, the open pages, close.  Choosing one Emacs does sets __kdb.ask,
 which `kdb-web--watch' picks up.")
+
+(defconst kdb-web--menu-version (logand (sxhash-equal kdb-web--menu-js) #xffffffff)
+  "Changes with `kdb-web--menu-js', so open pages take a new one.  32 bits:
+JavaScript numbers are exact only to 2^53.")
 
 (defun kdb-web--instrument-script ()
   "JavaScript putting in `kdb-web--instrument-js', with the menu, and the
