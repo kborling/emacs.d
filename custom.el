@@ -8,11 +8,11 @@
    '("b43078c9caeb9f3abd840d6e8c70c3074d25192f422d294b158d158feff187a8"
      "1b91119dbb7248381624152b3ac9eabdaf050bbecf1ddc63607948f7739172d7" default))
  '(package-selected-packages
-   '(acme-theme agent-review agent-shell agent-shell-attention angular-mode
-                cape compat corfu csv-mode diff-hl eat eglot eglot-booster
-                exec-path-from-shell fleury-theme flymake hl-todo marginalia
-                markdown-mode memmet-mode multiple-cursors orderless org
-                org-appear org-modern powershell project tabspaces
+   '(acme-theme agent-review agent-shell agent-shell-attention angular-mode cape
+                compat corfu csv-mode diff-hl eat eglot eglot-booster
+                exec-path-from-shell fleury-theme flymake hl-todo llama
+                marginalia markdown-mode memmet-mode multiple-cursors orderless
+                org org-appear org-modern powershell project tabspaces
                 tempel-collection transient treesit-expand uwu-theme vc-msg))
  '(package-vc-selected-packages
    '((fleury-theme :url "https://github.com/kborling/fleury-theme.el")
