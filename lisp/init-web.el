@@ -44,6 +44,8 @@
 (declare-function xwidget-webkit-goto-uri "xwidget.c")
 (declare-function xwidget-webkit-goto-history "xwidget.c")
 (declare-function xwidget-buffer "xwidget.c")
+(declare-function get-buffer-xwidgets "xwidget.c")
+(declare-function kill-xwidget "xwidget.c")
 (declare-function xwidget-webkit-current-session "xwidget")
 (declare-function xwidget-webkit-edit-mode "xwidget")
 (defvar xwidget-webkit-edit-mode-map)
@@ -52,6 +54,8 @@
 (declare-function xwidget-webkit-uri "xwidget.c")
 (declare-function xwidget-webkit-title "xwidget.c")
 (declare-function kdb-claude-show "init-claude-workflow")
+(declare-function kdb-claude--session-buffer "init-claude-workflow")
+(declare-function kdb-claude--in-session-tab "init-claude-workflow")
 
 (defvar kdb-web-timeout 15
   "Seconds a load, an action's wait for its element, or a check may take.")
@@ -500,6 +504,25 @@ a page's own right-click menu, comes first)."
   (interactive)
   (let ((kill-buffer-query-functions nil))
     (kill-buffer (xwidget-buffer (kdb-web--session)))))
+
+(defun kdb-web--kill-buffer-xwidgets ()
+  "As a page's buffer is killed, close its session's split, then the page.
+The split is the window beside the session that `kdb-claude-show' made,
+closed while it shows this page.  Killing the xwidgets ends their web
+processes: GNU Emacs does this in `kill-buffer' (kill_buffer_xwidgets);
+neomacs doesn't yet, so a closed page's WebKit process kept running."
+  (when (fboundp 'get-buffer-xwidgets)
+    (let* ((page (current-buffer))
+           (xws (get-buffer-xwidgets page))
+           (id (seq-some (lambda (xw) (cdr (assq xw kdb-web--owners))) xws)))
+      (when (and id (kdb-claude--session-buffer id))
+        (kdb-claude--in-session-tab
+         id (lambda (_)
+              (dolist (w (get-buffer-window-list page nil))
+                (when (equal (window-parameter w 'kdb-claude-session) id)
+                  (ignore-errors (delete-window w)))))
+         t))
+      (mapc #'kill-xwidget xws))))
 
 (defun kdb-web-pages ()
   "The open pages, a line each: buffer, URL, and the session that opened it.
@@ -1013,6 +1036,7 @@ page's own scripts first.)"
   (advice-add 'xwidget-kill-buffer-query-function :before-until
               (lambda () (derived-mode-p 'xwidget-webkit-mode))
               '((name . kdb-web-close-without-asking)))
+  (add-hook 'kill-buffer-hook #'kdb-web--kill-buffer-xwidgets)
   ;; neomacs on Linux gives a clicked page its keys itself, and Emacs gets
   ;; them too: in `xwidget-webkit-mode' letters are commands (r reloads,
   ;; g asks a URL), and edit mode's way of passing them on isn't there.

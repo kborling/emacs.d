@@ -2185,6 +2185,11 @@ first, unless NO-SHOW.  Return FN's value."
         (tab-bar-select-tab (1+ from-tab)))
       (when (window-live-p from-win) (select-window from-win)))))
 
+;; A hidden tab comes back from its saved window state, which keeps only
+;; these parameters: without it a split lost its mark once you left the
+;; session's tab, so cleanup and pages closing didn't find it.
+(add-to-list 'window-persistent-parameters '(kdb-claude-session . writable))
+
 (defun kdb-claude--session-window (buf id)
   "The window beside session BUF where session ID shows things.
 The one it used before in this tab, else a new split, marked as its own."
