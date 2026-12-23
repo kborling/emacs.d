@@ -970,4 +970,21 @@ Not a stub: `tabulated-list-get-id' is inlined in compiled code."
     (should (kdb-claude--sync-changed-p))
     (kill-buffer)))
 
+(ert-deftest update-runs-cli-adapter-and-each-plugin ()
+  (let (ran)
+    (cl-letf (((symbol-function 'executable-find) (lambda (name &rest _) (concat "/bin/" name)))
+              ((symbol-function 'call-process)
+               (lambda (&rest _)
+                 (insert "[{\"id\": \"a@m\", \"scope\": \"user\"}, {\"id\": \"b@m\", \"scope\": \"project\"}]")
+                 0))
+              ((symbol-function 'compile) (lambda (command &rest _) (setq ran command))))
+      (let ((system-type 'gnu/linux))
+        (kdb-claude-update)
+        (should (equal ran (concat "claude update ; npm install -g " kdb-claude--acp-package "@latest"
+                                   " ; claude plugin marketplace update"
+                                   " ; claude plugin update -s user a@m ; claude plugin update -s project b@m"))))
+      (let ((system-type 'windows-nt))
+        (kdb-claude-update)
+        (should (string-prefix-p "claude update & npm install -g " ran))))))
+
 ;;; claude-sync-test.el ends here

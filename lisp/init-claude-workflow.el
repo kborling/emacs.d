@@ -3031,6 +3031,7 @@ to log in, run: agy acp --login"
     ("u" "Usage stats" kdb-claude-usage)
     ("S" "Sync & commit archive" kdb-claude-sync)
     ("i" "Import Desktop export" kdb-claude-import-export)
+    ("U" "Update Claude, adapter, plugins" kdb-claude-update)
     ("!" "Set up this machine" kdb-claude-setup)]])
 
 (provide 'init-claude-workflow)

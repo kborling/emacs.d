@@ -1465,6 +1465,31 @@ and the emacs-skills plugin.  Installs run in a compilation buffer."
         (compile (mapconcat #'identity cmds " && "))))
     (message "Claude setup: %s" (mapconcat #'identity (nreverse done) "; "))))
 
+(defun kdb-claude-update ()
+  "Update the Claude Code CLI, the ACP adapter (npm) and every installed plugin.
+The CLI and the adapter go together: agent-shell talks to Claude through
+the adapter, so updating one alone can leave them out of step.  Runs in a
+compilation buffer, each step even if one before it fails; sessions
+started afterwards use the new versions."
+  (interactive)
+  (unless (executable-find "claude")
+    (user-error "No claude CLI on PATH; see `kdb-claude-setup'"))
+  (let* ((plugins (with-temp-buffer
+                    (when (zerop (call-process "claude" nil '(t nil) nil "plugin" "list" "--json"))
+                      (goto-char (point-min))
+                      (json-parse-buffer :object-type 'alist :array-type 'list))))
+         (cmds `("claude update"
+                 ,@(when (executable-find "npm")
+                     (list (format "npm install -g %s@latest" kdb-claude--acp-package)))
+                 ,@(when plugins '("claude plugin marketplace update"))
+                 ,@(mapcar (lambda (p)
+                             (format "claude plugin update -s %s %s"
+                                     (alist-get 'scope p) (alist-get 'id p)))
+                           plugins)))
+        ;; A pipe, not a pty, as in `kdb-claude-setup'
+        (process-connection-type nil))
+    (compile (mapconcat #'identity cmds (if (eq system-type 'windows-nt) " & " " ; ")))))
+
 ;;; ============================================================
 ;;; Ask & Resume
 ;;; ============================================================

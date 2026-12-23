@@ -43,7 +43,7 @@
                 ("init-claude" kdb-claude-sync kdb-claude-sync-code-sessions
                  kdb-claude-search kdb-claude-import-export
                  kdb-claude-ask-archive kdb-claude-resume-archived kdb-claude-history kdb-claude-recent kdb-claude-transcript
-                 kdb-claude-setup)))
+                 kdb-claude-setup kdb-claude-update)))
   (dolist (fn (cdr spec))
     (autoload fn (car spec) nil t)))
 ;; agent-shell's queue commands, on the C-c l menu before any session runs.
