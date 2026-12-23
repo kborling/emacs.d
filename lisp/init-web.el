@@ -37,6 +37,7 @@
 
 (require 'json)
 (require 'format-spec)
+(require 'url-parse)
 
 (declare-function xwidget-webkit-browse-url "xwidget")
 (declare-function xwidget-webkit-last-session "xwidget")
@@ -418,6 +419,28 @@ shows instead (`kdb-web-wait')."
 
 (defvar kdb-web-history nil "URLs given to `kdb-web-open' and `kdb-web-goto'.")
 
+(defvar kdb-web-pace 5
+  "Seconds a Claude session leaves between its page loads on one outside site.
+Nil or 0 for none.  A site asked for page after page within seconds
+answers with a human check, which the person at Emacs then has to do.
+Local addresses (localhost, IPs, files) are never paced, nor is what you
+open yourself.")
+
+(defvar kdb-web--paced nil
+  "(HOST . TIME) for the last page load a session made on each outside site.")
+
+(defun kdb-web--pace (url)
+  "Wait until `kdb-web-pace' seconds after a session's last load on URL's site.
+A key stops the wait, as it does any other (`kdb-web--pause'): tried
+again, only what is left of it is waited."
+  (let ((host (url-host (url-generic-parse-url url))))
+    (when (and kdb-web-pace (> kdb-web-pace 0) host (not (string-empty-p host))
+               (not (string-match-p "\\`\\(localhost\\|\\[?::1\\]?\\|[0-9.]+\\)\\'" host)))
+      (let ((last (alist-get host kdb-web--paced nil nil #'equal)))
+        (when last
+          (kdb-web--poll kdb-web-pace 0.2 (lambda () (>= (- (float-time) last) kdb-web-pace)))))
+      (setf (alist-get host kdb-web--paced nil nil #'equal) (float-time)))))
+
 (defun kdb-web--read-url ()
   "A URL from the minibuffer; RET takes the one at point, or the last one.
 A bare address is completed: localhost or an IP with http://, else https://."
@@ -462,7 +485,9 @@ a page's own right-click menu, comes first)."
         (let ((kdb-web--page own))
           (kdb-claude-show session (xwidget-buffer own))
           (kdb-web-goto url))
-      (save-window-excursion (xwidget-webkit-browse-url (kdb-web--complete-url url) t))
+      (setq url (kdb-web--complete-url url))
+      (when session (kdb-web--pace url))
+      (save-window-excursion (xwidget-webkit-browse-url url t))
       (setq own (xwidget-webkit-last-session))
       (when session (push (cons own session) kdb-web--owners))
       (kdb-web--watch-start)
@@ -479,7 +504,10 @@ a page's own right-click menu, comes first)."
 (defun kdb-web-goto (url)
   "Go to URL in the open page, wait for it, and return where it ended up."
   (interactive (list (kdb-web--read-url)))
-  (kdb-web--navigating (xwidget-webkit-goto-uri (kdb-web--session) (kdb-web--complete-url url))))
+  (setq url (kdb-web--complete-url url))
+  ;; A session's load (`kdb-web-with'), not yours: M-x, g, or the page's menu.
+  (when (and kdb-web--page (not (called-interactively-p 'any))) (kdb-web--pace url))
+  (kdb-web--navigating (xwidget-webkit-goto-uri (kdb-web--session) url)))
 
 (defun kdb-web-back ()
   "Go back a page, wait for it, and return where it is."

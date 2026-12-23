@@ -175,6 +175,22 @@ setTimeout(() => { const d = document.createElement('div'); d.id = 'later'; d.te
   (should (equal (kdb-web--complete-url "file:///tmp/x.html") "file:///tmp/x.html"))
   (should-error (kdb-web--complete-url "") :type 'user-error))
 
+;; A session's loads on one outside site are spaced; local ones never.
+(ert-deftest web-session-loads-are-paced ()
+  (let ((kdb-web-pace 0.4) (kdb-web--paced nil) (start (float-time)))
+    (kdb-web--pace "https://shop.example/a")          ; the first: at once
+    (kdb-web--pace "https://other.example/")          ; another site: at once
+    (dolist (local '("http://localhost:3000/" "http://127.0.0.1:8080/" "http://[::1]/" "file:///tmp/x.html"))
+      (kdb-web--pace local)
+      (kdb-web--pace local))
+    (should (< (- (float-time) start) 0.3))
+    (should (equal (sort (mapcar #'car kdb-web--paced) #'string<) '("other.example" "shop.example")))
+    (kdb-web--pace "https://shop.example/b")          ; the same site again: waits
+    (should (>= (- (float-time) start) 0.4))
+    (let ((kdb-web-pace nil) (again (float-time)))    ; off
+      (kdb-web--pace "https://shop.example/c")
+      (should (< (- (float-time) again) 0.2)))))
+
 (ert-deftest web-works-a-local-site-like-playwright ()
   (skip-unless (web-test--available-p))
   (let* ((dir (file-name-as-directory (make-temp-file "kdb-web-site" t)))
