@@ -605,8 +605,8 @@ A chat or a shell isn't a file: changed all the time, and nothing to save."
 (run-with-idle-timer 1 nil (lambda () (ignore-errors (display-battery-mode t))))
 
 ;; NEO Emacs (`kdb-neomacs-p', early-init) animates windows on the GPU.  Not
-;; scrolling, nor the cursor: a chat's output moves both with every chunk,
-;; and the animation trailing behind reads as stutter.
+;; scrolling: a chat's output moves it with every chunk, and the animation
+;; trailing behind reads as stutter.
 (defvar kdb-neomacs-animation-duration 0.08
   "Seconds NEO Emacs takes to fade in, resize or move a window or popup.
 Its default, 0.15, makes opening things feel slow.")
@@ -618,7 +618,17 @@ Set again for each frame: the renderer drops what comes before it exists."
   (when (require 'neomacs-effects nil t)
     (setopt neomacs-window-resize-enabled t
             neomacs-window-movement-enabled t
-            neomacs-cursor-motion-enabled nil
+            ;; The cursor glides, briefly and without overshoot, leaving a
+            ;; short trail, and glows in the theme's cursor color (synced below).
+            neomacs-cursor-motion-enabled t
+            neomacs-cursor-motion-style 'critically-damped-spring
+            neomacs-cursor-motion-duration 0.08
+            neomacs-cursor-motion-trail-size 0.3
+            ;; On by default, it cycles the cursor through hues over the theme's.
+            neomacs-effect-cursor-color-cycle '(:enabled nil)
+            ;; A buffer or tab switch fades over, instead of a page curling off.
+            neomacs-buffer-transition-effect 'crossfade
+            neomacs-buffer-transition-duration 0.12
             ;; A theme switch (s-t) fades over; panes not in use are dimmed.
             neomacs-effect-theme-transition '(:enabled t :duration 0.3 :easing ease-out-quad)
             neomacs-effect-inactive-dim '(:enabled t :opacity 0.15))
@@ -630,12 +640,39 @@ Set again for each frame: the renderer drops what comes before it exists."
       (when (boundp var)
         (customize-set-variable var kdb-neomacs-animation-duration)))))
 
-;; NEO Emacs keeps drawing the cursor in the colour it had before a theme
-;; change, until told.
+;; The cursor pulses through shades of the theme's cursor color.  NEO Emacs
+;; keeps drawing it in the color it had before a theme change, until told.
+(defvar kdb-neomacs-cursor-shades '(0 6 12 18 12 6 0 -6 -12 -6)
+  "Percent each step lightens (darkens, when negative) the theme's cursor color.")
+
+(defvar kdb-neomacs-cursor-interval 0.3
+  "Seconds the cursor holds each of `kdb-neomacs-cursor-shades'.")
+
+(defvar kdb-neomacs--cursor-colors nil)
+(defvar kdb-neomacs--cursor-timer nil)
+
+(defun kdb-neomacs--cursor-step ()
+  "Show the next of `kdb-neomacs--cursor-colors' on the cursor and its glow."
+  (when-let* ((color (pop kdb-neomacs--cursor-colors)))
+    (setq kdb-neomacs--cursor-colors (append kdb-neomacs--cursor-colors (list color)))
+    (set-cursor-color color)
+    (when (boundp 'neomacs-effect-cursor-glow)
+      (setopt neomacs-effect-cursor-glow `(:enabled t :color ,color :radius 8 :opacity 0.08)))))
+
 (defun kdb-neomacs--sync-cursor-color (&rest _)
-  "Tell NEO Emacs the cursor's colour, as a theme just set it."
-  (when-let* ((color (face-background 'cursor nil t)))
-    (set-cursor-color color)))
+  "Take the cursor's color from the theme just set, and pulse through its shades."
+  (setq kdb-neomacs--cursor-colors
+        (when-let* ((color (face-background 'cursor nil t)))
+          (require 'color)
+          (mapcar (lambda (percent)
+                    (apply #'color-rgb-to-hex
+                           (append (color-name-to-rgb (color-lighten-name color percent)) '(2))))
+                  kdb-neomacs-cursor-shades)))
+  (kdb-neomacs--cursor-step)
+  (unless (timerp kdb-neomacs--cursor-timer)
+    (setq kdb-neomacs--cursor-timer
+          (run-with-timer kdb-neomacs-cursor-interval kdb-neomacs-cursor-interval
+                          #'kdb-neomacs--cursor-step))))
 
 (defvar kdb-neomacs-scroll-speed 0.5
   "How far NEO Emacs scrolls per wheel or touchpad movement: 1.0 as it comes.")
@@ -674,7 +711,7 @@ window's height, `pixel-scroll-precision' would fall back to line scrolling."
   (advice-add 'pixel-scroll-precision :filter-args #'kdb-neomacs--scale-scroll))
 
 ;; NEO Emacs's GPU terminal, M-x kdb-neo-term.  Not on C-c t t yet: it draws
-;; white on black in xterm's colours, whatever the theme.  Alone it starts in
+;; white on black in xterm's colors, whatever the theme.  Alone it starts in
 ;; the directory Emacs started in, at 80x24 whatever its window: here, it's
 ;; sent a cd and kept the size of its window.
 (defvar neo-term--id)
@@ -2311,7 +2348,7 @@ function keeps the tab number first for those that look for it."
   ;; Tabs, then on the right: Claude's count, the time, battery.
   (setq tab-bar-format '(tab-bar-format-tabs tab-bar-separator
                          tab-bar-format-align-right kdb-tab-bar-status))
-  ;; Each tab: a drawing of its panes, coloured by what their sessions are at.
+  ;; Each tab: a drawing of its panes, colored by what their sessions are at.
   (add-to-list 'tab-bar-tab-name-format-functions #'kdb-tab-name-layout t)
   ;; M-1..M-8 go to that tab, M-9 the last, M-0 the one you were just in.
   (customize-set-variable 'tab-bar-select-tab-modifiers '(meta)))
