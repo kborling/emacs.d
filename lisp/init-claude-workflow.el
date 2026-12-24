@@ -1265,9 +1265,13 @@ With prefix arg COPY, copy its address instead (as w on a link does)."
         (concat hint "  (w copies it)")
       hint)))
 
+(defvar kdb-claude--link-menu-pos nil)
+
 (defun kdb-claude--link-context-menu (menu click)
   "Right-click on a link: \"Copy link address\" in MENU."
-  (when-let* ((pos (posn-point (event-start click)))
+  (when-let* ((pos (if (mouse-event-p click)
+                       (setq kdb-claude--link-menu-pos (posn-point (event-start click)))
+                     kdb-claude--link-menu-pos))
               ((get-text-property pos 'agent-shell-markdown-url)))
     (define-key-after menu [kdb-claude-copy-link]
       `(menu-item "Copy link address" ,(lambda () (interactive) (kdb-claude-copy-link pos)))))
