@@ -761,9 +761,15 @@
       ;; Right-click on it: "Copy link address".
       (let ((menu (make-sparse-keymap)))
         (cl-letf (((symbol-function 'event-start) (lambda (_) 'posn))
-                  ((symbol-function 'posn-point) (lambda (_) (match-beginning 0))))
+                  ((symbol-function 'posn-point) (lambda (_) (match-beginning 0)))
+                  ((symbol-function 'mouse-event-p) (lambda (_) t)))
           (kdb-claude--link-context-menu menu 'click))
-        (should (lookup-key menu [kdb-claude-copy-link]))))
+        (should (lookup-key menu [kdb-claude-copy-link]))
+        ;; NEO Emacs rebuilds the menu for the item picked, with no click:
+        ;; the item is still there.
+        (let ((rebuilt (make-sparse-keymap)))
+          (kdb-claude--link-context-menu rebuilt 'kdb-claude-copy-link)
+          (should (lookup-key rebuilt [kdb-claude-copy-link])))))
     ;; The project's file list is read in the background, in DIR: Windows
     ;; won't delete a folder a process is still in.
     (dolist (p (seq-difference (process-list) processes))
