@@ -2346,7 +2346,17 @@ A daemon runs this when its first client frame opens."
     (remove-hook 'server-after-make-frame-hook #'kdb-tabs-restore)
     (unless (bound-and-true-p tabspaces-mode) (tabspaces-mode 1))
     (when (file-exists-p tabspaces-session-file)
-      (tabspaces-restore-session tabspaces-session-file))))
+      ;; The frame's own first tab has no name: restoring left it showing
+      ;; tabspaces' placeholder, and saved it as a tab named after its
+      ;; buffer, one more each restart.  The saved tabs replace it.
+      (let ((first " restoring"))
+        (unless (alist-get 'explicit-name (tab-bar--current-tab-find))
+          (tab-bar-rename-tab first))
+        (tabspaces-restore-session tabspaces-session-file)
+        (when (tab-bar--tab-index-by-name first)
+          (if (> (length (tab-bar-tabs)) 1)
+              (tab-bar-close-tab-by-name first)
+            (tab-bar-rename-tab "" (1+ (tab-bar--tab-index-by-name first)))))))))
 
 (defun kdb-tabs--may-save (&rest _)
   "Non-nil when saving the tabs won't wipe the saved session.

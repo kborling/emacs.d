@@ -72,6 +72,42 @@
         (tab-bar-mode -1)
         (delete-directory root t)))))
 
+;; After a restart: the frame's own unnamed tab gives way to the saved tabs
+;; (no placeholder tab, no tab named after a buffer), and a session saved in
+;; two tabs is resumed once.
+(ert-deftest restore-leaves-only-the-saved-tabs-and-each-session-once ()
+  (let* ((root (file-name-as-directory (file-truename (make-temp-file "tabs" t))))
+         (tabspaces-session-file (expand-file-name "tabsession.el" root))
+         (resumed nil))
+    (cl-letf (((symbol-function 'agent-shell-session-id)
+               (lambda (&key shell-buffer) (buffer-local-value 'test-session-id shell-buffer)))
+              ((symbol-function 'kdb-claude--start-with)
+               (lambda (dir &optional _prompt id _quietly)
+                 (push id resumed)
+                 (test-claude-buffer dir id))))
+      (unwind-protect
+          (let ((shell (test-claude-buffer root "sess-1")))
+            (tab-bar-mode 1)
+            (tabspaces-mode 1)
+            (tab-bar-rename-tab "one")
+            (switch-to-buffer shell)
+            (tabspaces-switch-or-create-workspace "two")
+            (switch-to-buffer shell)
+            (tabspaces-save-session)
+            (tab-bar-close-other-tabs)
+            (tab-bar-rename-tab "")
+            (switch-to-buffer "*scratch*")
+            (kill-buffer shell)
+            (let ((kdb-tabs--restored nil))
+              (kdb-tabs-restore))
+            (should (equal (sort (mapcar (lambda (tab) (alist-get 'name tab)) (tab-bar-tabs)) #'string<)
+                           '("one" "two")))
+            (should (equal resumed '("sess-1"))))
+        (tabspaces-mode -1)
+        (ignore-errors (tab-bar-close-other-tabs))
+        (tab-bar-mode -1)
+        (delete-directory root t)))))
+
 (ert-deftest closing-a-session-leaves-the-others-running ()
   ;; agent-shell's own kill hook shuts down the current buffer's agent, so
   ;; ours must leave the dying session current, whatever buffer it visits.

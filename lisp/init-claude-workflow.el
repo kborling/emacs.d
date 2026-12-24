@@ -804,11 +804,23 @@ redraws only on a change."
                 (id (agent-shell-session-id :shell-buffer buf)))
       (list :kind 'claude :dir default-directory :name (buffer-name) :session id))))
 
+(defvar-local kdb-claude--resumed-session nil
+  "The session id this shell was resumed with, before agent-shell knows it.")
+
 (defun kdb-claude--tab-restore (record)
-  "Resume the Claude session in RECORD, as `kdb-claude--tab-save' made it."
-  (let ((dir (plist-get record :dir)))
-    (when (file-directory-p dir)
-      (kdb-claude--start-with (file-name-as-directory dir) nil (plist-get record :session) 'hidden))))
+  "Resume the Claude session in RECORD, as `kdb-claude--tab-save' made it.
+A session already resumed, saved in two tabs, is reused: resuming it again
+would run it twice."
+  (let ((dir (plist-get record :dir))
+        (id (plist-get record :session)))
+    (or (and id (seq-find (lambda (buf)
+                            (equal id (buffer-local-value 'kdb-claude--resumed-session buf)))
+                          (buffer-list)))
+        (when (file-directory-p dir)
+          (let ((buf (kdb-claude--start-with (file-name-as-directory dir) nil id 'hidden)))
+            (when (buffer-live-p buf)
+              (with-current-buffer buf (setq kdb-claude--resumed-session id)))
+            buf)))))
 
 ;;; ============================================================
 ;;; Artifacts: files Claude writes
