@@ -640,48 +640,14 @@ Set again for each frame: the renderer drops what comes before it exists."
       (when (boundp var)
         (customize-set-variable var kdb-neomacs-animation-duration)))))
 
-;; The cursor pulses through shades of the theme's cursor color.  NEO Emacs
-;; keeps drawing it in the color it had before a theme change, until told.
-(defvar kdb-neomacs-cursor-shades '(0 6 12 18 12 6 0 -6 -12 -6)
-  "Percent each step lightens (darkens, when negative) the theme's cursor color.")
-
-(defvar kdb-neomacs-cursor-interval 0.3
-  "Seconds the cursor holds each of `kdb-neomacs-cursor-shades'.")
-
-(defvar kdb-neomacs--cursor-colors nil)
-(defvar kdb-neomacs--cursor-timer nil)
-
-(defun kdb-neomacs--cursor-step ()
-  "Show the next of `kdb-neomacs--cursor-colors' on the cursor and its glow."
-  (when-let* ((color (pop kdb-neomacs--cursor-colors)))
-    (setq kdb-neomacs--cursor-colors (append kdb-neomacs--cursor-colors (list color)))
+;; NEO Emacs keeps drawing the cursor in the color it had before a theme
+;; change, until told.
+(defun kdb-neomacs--sync-cursor-color (&rest _)
+  "Tell NEO Emacs the cursor's color, and its glow's, as a theme just set it."
+  (when-let* ((color (face-background 'cursor nil t)))
     (set-cursor-color color)
     (when (boundp 'neomacs-effect-cursor-glow)
-      (setopt neomacs-effect-cursor-glow `(:enabled t :color ,color :radius 8 :opacity 0.08)))))
-
-(defun kdb-neomacs--cursor-pulse ()
-  "`kdb-neomacs--cursor-step', but not while a web page is showing.
-Each color change made a page 16px taller for a moment: it jumped three
-times a second, and its fields couldn't be typed in."
-  (unless (get-window-with-predicate
-           (lambda (w) (with-current-buffer (window-buffer w) (derived-mode-p 'xwidget-webkit-mode)))
-           nil 'visible)
-    (kdb-neomacs--cursor-step)))
-
-(defun kdb-neomacs--sync-cursor-color (&rest _)
-  "Take the cursor's color from the theme just set, and pulse through its shades."
-  (setq kdb-neomacs--cursor-colors
-        (when-let* ((color (face-background 'cursor nil t)))
-          (require 'color)
-          (mapcar (lambda (percent)
-                    (apply #'color-rgb-to-hex
-                           (append (color-name-to-rgb (color-lighten-name color percent)) '(2))))
-                  kdb-neomacs-cursor-shades)))
-  (kdb-neomacs--cursor-step)
-  (unless (timerp kdb-neomacs--cursor-timer)
-    (setq kdb-neomacs--cursor-timer
-          (run-with-timer kdb-neomacs-cursor-interval kdb-neomacs-cursor-interval
-                          #'kdb-neomacs--cursor-pulse))))
+      (setopt neomacs-effect-cursor-glow `(:enabled t :color ,color :radius 5 :opacity 0.04)))))
 
 (defvar kdb-neomacs-scroll-speed 0.5
   "How far NEO Emacs scrolls per wheel or touchpad movement: 1.0 as it comes.")
