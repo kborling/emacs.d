@@ -659,6 +659,15 @@ Set again for each frame: the renderer drops what comes before it exists."
     (when (boundp 'neomacs-effect-cursor-glow)
       (setopt neomacs-effect-cursor-glow `(:enabled t :color ,color :radius 8 :opacity 0.08)))))
 
+(defun kdb-neomacs--cursor-pulse ()
+  "`kdb-neomacs--cursor-step', but not while a web page is showing.
+Each color change made a page 16px taller for a moment: it jumped three
+times a second, and its fields couldn't be typed in."
+  (unless (get-window-with-predicate
+           (lambda (w) (with-current-buffer (window-buffer w) (derived-mode-p 'xwidget-webkit-mode)))
+           nil 'visible)
+    (kdb-neomacs--cursor-step)))
+
 (defun kdb-neomacs--sync-cursor-color (&rest _)
   "Take the cursor's color from the theme just set, and pulse through its shades."
   (setq kdb-neomacs--cursor-colors
@@ -672,7 +681,7 @@ Set again for each frame: the renderer drops what comes before it exists."
   (unless (timerp kdb-neomacs--cursor-timer)
     (setq kdb-neomacs--cursor-timer
           (run-with-timer kdb-neomacs-cursor-interval kdb-neomacs-cursor-interval
-                          #'kdb-neomacs--cursor-step))))
+                          #'kdb-neomacs--cursor-pulse))))
 
 (defvar kdb-neomacs-scroll-speed 0.5
   "How far NEO Emacs scrolls per wheel or touchpad movement: 1.0 as it comes.")

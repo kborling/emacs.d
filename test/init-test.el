@@ -1030,6 +1030,20 @@
             (kdb-neo-term-yank))))
       (should (equal sent "make test")))))
 
+(ert-deftest kdb-init-cursor-pulse-waits-for-pages ()
+  "The cursor's color holds still while a web page is showing: each change made the page jump."
+  (let ((steps 0) (buf (generate-new-buffer " *page-test*")))
+    (unwind-protect
+        (save-window-excursion
+          (cl-letf (((symbol-function 'kdb-neomacs--cursor-step) (lambda () (setq steps (1+ steps)))))
+            (kdb-neomacs--cursor-pulse)
+            (should (= steps 1))
+            (set-window-buffer (selected-window) buf)
+            (with-current-buffer buf (setq major-mode 'xwidget-webkit-mode))
+            (kdb-neomacs--cursor-pulse)
+            (should (= steps 1))))
+      (kill-buffer buf))))
+
 ;; NEO Emacs: the wheel events already waiting scroll as one, scaled and capped.
 (ert-deftest neomacs-scroll-events-waiting-add-up ()
   (let* ((posn (posn-at-point))
